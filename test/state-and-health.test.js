@@ -29,6 +29,10 @@ describe('writeFileAtomic', () => {
 describe('state bootstrap and persistence', () => {
     it('bootstraps ring_token from env only when state file has no saved token', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'ring-mqtt-state-'))
+        const prevEnvToken = config.envRingToken
+        const prevStateValid = state.valid
+        const prevStateFile = state.file
+        const prevStateData = state.data
         try {
             const stateFile = join(dir, 'ring-state.json')
             config.envRingToken = 'env-bootstrap-token'
@@ -55,7 +59,10 @@ describe('state bootstrap and persistence', () => {
             assert.equal(state.data.push_credentials, undefined)
             assert.deepEqual(state.getDeviceSavedState('sensor1'), { bypass_mode: 'Faulted' })
         } finally {
-            config.envRingToken = ''
+            config.envRingToken = prevEnvToken
+            state.valid = prevStateValid
+            state.file = prevStateFile
+            state.data = prevStateData
             await rm(dir, { recursive: true, force: true })
         }
     })

@@ -1,4 +1,3 @@
-import utils from '../lib/utils.js'
 import RingSocketDevice from './base-socket-device.js'
 
 export default class BaseStation extends RingSocketDevice {
@@ -6,8 +5,22 @@ export default class BaseStation extends RingSocketDevice {
         super(deviceInfo, 'alarm', 'acStatus')
         this.deviceData.mdl = 'Alarm Base Station'
         this.deviceData.name = this.device.location.name + ' Base Station'
+        this.volumeDetectTimer = null
+        this.resolveVolumeDetectWait = null
 
         this.detectVolumeAccess()
+    }
+
+    waitVolumeProbe(ms = 1000) {
+        return new Promise((resolve) => {
+            this.resolveVolumeDetectWait = resolve
+            this.volumeDetectTimer = setTimeout(() => {
+                this.volumeDetectTimer = null
+                this.resolveVolumeDetectWait = null
+                resolve()
+            }, ms)
+            this.volumeDetectTimer.unref?.()
+        })
     }
 
     async detectVolumeAccess() {
@@ -15,7 +28,7 @@ export default class BaseStation extends RingSocketDevice {
             const origVolume = this.device.data.volume && !isNaN(this.device.data.volume) ? this.device.data.volume : 0
             const testVolume = origVolume === 1 ? 0.99 : origVolume + 0.01
             await this.device.setVolume(testVolume)
-            await utils.sleep(1)
+            await this.waitVolumeProbe(1000)
             if (this.shutdown) {
                 return
             }
@@ -36,6 +49,19 @@ export default class BaseStation extends RingSocketDevice {
         } catch (err) {
             this.debug(`Base station volume capability check skipped: ${err.message}`)
         }
+    }
+
+    stop() {
+        if (this.volumeDetectTimer) {
+            clearTimeout(this.volumeDetectTimer)
+            this.volumeDetectTimer = null
+        }
+        if (this.resolveVolumeDetectWait) {
+            const resolve = this.resolveVolumeDetectWait
+            this.resolveVolumeDetectWait = null
+            resolve()
+        }
+        super.stop()
     }
 
     publishState(data) {

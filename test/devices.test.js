@@ -63,6 +63,9 @@ function makeMockDevice(location, overrides) {
 
 describe('Alarm devices and HA discovery', () => {
     it('publishes exact HA discovery schemas for Tims 7 alarm device types and fixes missing timestamp bug', async () => {
+        const prevConfig = config.data
+        const prevStateData = state.data
+        const prevSave = state.saveStateFile
         config.data = {
             ring_topic: 'ring',
             hass_topic: 'homeassistant/status',
@@ -181,6 +184,9 @@ describe('Alarm devices and HA discovery', () => {
         } finally {
             utils.event.off('mqtt_publish', onPublish)
             created.slice(0, 7).forEach((d) => d.stop())
+            config.data = prevConfig
+            state.data = prevStateData
+            state.saveStateFile = prevSave
         }
     })
 })
