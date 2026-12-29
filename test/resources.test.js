@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { BehaviorSubject } from 'rxjs'
+import { BehaviorSubject } from '../lib/observable.js'
 import ring from '../lib/ring.js'
 import { getReconnectDelay, Location } from '../lib/ring-client/location.js'
 import { RingRestClient } from '../lib/ring-client/rest-client.js'

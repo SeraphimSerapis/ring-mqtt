@@ -1,22 +1,3 @@
-FROM node:24-alpine AS deps
-
-WORKDIR /app/ring-mqtt
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && \
-    rm -rf \
-        node_modules/@types \
-        node_modules/rxjs/src \
-        node_modules/rxjs/dist/bundles \
-        node_modules/rxjs/dist/esm \
-        node_modules/rxjs/dist/esm5 \
-        node_modules/rxjs/dist/types \
-        node_modules/mqtt/dist \
-        node_modules/mqtt/test \
-        node_modules/mqtt/types \
-        node_modules/mqtt/bin && \
-    find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.ts' -o -name '*.md' \) -delete && \
-    chmod -R a+rX node_modules
-
 FROM alpine:3.23
 
 RUN apk upgrade --no-cache && \
@@ -28,7 +9,6 @@ RUN apk upgrade --no-cache && \
 
 WORKDIR /app/ring-mqtt
 
-COPY --from=deps --chown=node:node /app/ring-mqtt/node_modules ./node_modules
 COPY --chown=node:node package.json ring-mqtt.js init-ring-mqtt.js healthcheck.js ./
 COPY --chown=node:node lib ./lib
 COPY --chown=node:node devices ./devices

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { BehaviorSubject, Subject } from 'rxjs'
+import { BehaviorSubject, Subject } from '../lib/observable.js'
 import BaseStation from '../devices/base-station.js'
 import BinarySensor from '../devices/binary-sensor.js'
 import Keypad from '../devices/keypad.js'
