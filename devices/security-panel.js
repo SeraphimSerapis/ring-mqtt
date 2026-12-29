@@ -10,6 +10,9 @@ export default class SecurityPanel extends RingSocketDevice {
         this.deviceData.name = `${this.device.location.name} Alarm`
 
         this.bypassCapableDevices = deviceInfo.bypassCapableDevices || []
+        this.commandSeq = 0
+        this.cancelRetrySleep = null
+        this.lastEventTs = {}
 
         this.data = {
             publishedState: this.ringModeToMqttState(),
@@ -136,6 +139,14 @@ export default class SecurityPanel extends RingSocketDevice {
     }
 
     async updateAlarmAttributes(message, attrPrefix) {
+        const rawTs = message?.context?.eventOccurredTsMs
+        const validDate = typeof rawTs === 'number' && Number.isFinite(rawTs) ? new Date(rawTs) : null
+        const eventTs = validDate && !Number.isNaN(validDate.getTime()) ? validDate.getTime() : Date.now()
+
+        if (this.lastEventTs[attrPrefix] !== undefined && eventTs < this.lastEventTs[attrPrefix]) {
+            return false
+        }
+
         let initiatingUser = message.context?.initiatingEntityName
             ? message.context.initiatingEntityName
             : message.context?.initiatingEntityType || 'Unknown'
@@ -154,12 +165,17 @@ export default class SecurityPanel extends RingSocketDevice {
             }
         }
 
+        if (this.shutdown) {
+            return false
+        }
+        if (this.lastEventTs[attrPrefix] !== undefined && eventTs < this.lastEventTs[attrPrefix]) {
+            return false
+        }
+
+        this.lastEventTs[attrPrefix] = eventTs
         this.data.attributes[`${attrPrefix}By`] = initiatingUser
-        const eventTs = message?.context?.eventOccurredTsMs
-        const validDate = typeof eventTs === 'number' && Number.isFinite(eventTs) ? new Date(eventTs) : null
-        this.data.attributes[`${attrPrefix}Time`] = validDate && !Number.isNaN(validDate.getTime())
-            ? validDate.toISOString()
-            : new Date().toISOString()
+        this.data.attributes[`${attrPrefix}Time`] = new Date(eventTs).toISOString()
+        return true
     }
 
     async processAlarmMode(message) {
@@ -184,6 +200,9 @@ export default class SecurityPanel extends RingSocketDevice {
                 this.data.attributes.targetState = this.ringModeToMqttState()
                 await this.updateAlarmAttributes(message, 'lastDisarmed')
                 break
+        }
+        if (this.shutdown || !this.isOnline()) {
+            return
         }
         this.publishAlarmState()
     }
@@ -268,12 +287,60 @@ export default class SecurityPanel extends RingSocketDevice {
         }
     }
 
+    sleepCancellable(ms, seq) {
+        return new Promise((resolve) => {
+            if (this.shutdown || seq !== this.commandSeq) {
+                resolve()
+                return
+            }
+            let timer = null
+            const cancel = () => {
+                if (timer) {
+                    clearTimeout(timer)
+                    timer = null
+                }
+                if (this.cancelRetrySleep === cancel) {
+                    this.cancelRetrySleep = null
+                }
+                resolve()
+            }
+            this.cancelRetrySleep = cancel
+            timer = setTimeout(() => {
+                timer = null
+                if (this.cancelRetrySleep === cancel) {
+                    this.cancelRetrySleep = null
+                }
+                resolve()
+            }, ms)
+            timer.unref?.()
+        })
+    }
+
+    cancelPendingCommand() {
+        this.commandSeq++
+        if (this.cancelRetrySleep) {
+            const cancel = this.cancelRetrySleep
+            this.cancelRetrySleep = null
+            cancel()
+        }
+    }
+
+    stop() {
+        this.cancelPendingCommand()
+        super.stop()
+    }
+
     async setAlarmMode(message) {
+        if (this.shutdown) {
+            return
+        }
+        this.cancelPendingCommand()
+        const seq = this.commandSeq
         this.debug(`Received set alarm mode ${message} for location ${this.device.location.name} (${this.locationId})`)
 
         let retries = 5
         let setAlarmSuccess = false
-        while (retries-- > 0 && !setAlarmSuccess && !this.shutdown) {
+        while (retries-- > 0 && !setAlarmSuccess && !this.shutdown && seq === this.commandSeq) {
             let bypassDevices = []
 
             if (message.toLowerCase() !== 'disarm') {
@@ -293,13 +360,17 @@ export default class SecurityPanel extends RingSocketDevice {
                 }
             }
 
-            setAlarmSuccess = await this.trySetAlarmMode(message, bypassDevices.map((d) => d.id))
+            setAlarmSuccess = await this.trySetAlarmMode(message, bypassDevices.map((d) => d.id), seq)
 
-            if (!setAlarmSuccess && retries > 0 && !this.shutdown) {
-                await utils.sleep(10)
+            if (!setAlarmSuccess && retries > 0 && !this.shutdown && seq === this.commandSeq) {
+                await this.sleepCancellable(10000, seq)
             }
         }
 
+        if (seq !== this.commandSeq || this.shutdown) {
+            this.debug(`Alarm mode command superseded or stopped: ${message}`)
+            return
+        }
         if (!setAlarmSuccess) {
             this.debug('Alarm could not enter proper arming mode after all retries...Giving up!')
         } else if (setAlarmSuccess === 'unknown') {
@@ -307,7 +378,7 @@ export default class SecurityPanel extends RingSocketDevice {
         }
     }
 
-    async trySetAlarmMode(message, bypassDeviceIds) {
+    async trySetAlarmMode(message, bypassDeviceIds, seq = this.commandSeq) {
         let alarmTargetMode
         this.debug(`Set alarm mode: ${message}`)
         switch (message.toLowerCase()) {
@@ -328,7 +399,10 @@ export default class SecurityPanel extends RingSocketDevice {
                 return 'unknown'
         }
 
-        await utils.sleep(1)
+        await this.sleepCancellable(1000, seq)
+        if (this.shutdown || seq !== this.commandSeq) {
+            return false
+        }
         if (this.device.data.mode === alarmTargetMode) {
             this.debug(`Alarm for location ${this.device.location.name} successfully entered ${message} mode`)
             return true
