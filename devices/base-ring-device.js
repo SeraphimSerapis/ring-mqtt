@@ -3,6 +3,9 @@ import state from '../lib/state.js'
 import utils from '../lib/utils.js'
 import { buildDiscoveryPayload } from './ha-discovery.js'
 
+const USER_INFO_CACHE_MAX = 32
+const USER_INFO_CACHE_TTL_MS = 60 * 60 * 1000
+
 // Base class with functions common to all Ring Alarm devices
 export default class RingDevice {
     constructor(deviceInfo, category, primaryAttribute) {
@@ -15,6 +18,8 @@ export default class RingDevice {
         this.attributeTimer = null
         this.subscriptions = []
         this.eventListeners = []
+        this.lastPublishedPayloads = new Map()
+        this.userInfoCache = new Map()
 
         this.isOnline = () => this.availabilityState === 'online'
 
@@ -104,7 +109,7 @@ export default class RingDevice {
         this.attributeTimer.unref?.()
     }
 
-    publishAttributeEntities(attributes) {
+    publishAttributeEntities(attributes, force = false) {
         Object.keys(this.entity).forEach((entityKey) => {
             if (this.entity[entityKey].hasOwnProperty('attributes') && this.entity[entityKey].attributes !== true) {
                 const entityAttributes = Object.keys(attributes)
@@ -114,10 +119,25 @@ export default class RingDevice {
                         return filteredAttributes
                     }, {})
                 if (Object.keys(entityAttributes).length > 0) {
-                    this.mqttPublish(this.entity[entityKey].json_attributes_topic, JSON.stringify(entityAttributes), 'attr')
+                    this.mqttPublishIfChanged(
+                        this.entity[entityKey].json_attributes_topic,
+                        JSON.stringify(entityAttributes),
+                        'attr',
+                        force
+                    )
                 }
             }
         })
+    }
+
+    mqttPublishIfChanged(topic, message, debugType, force = false, maskedMessage) {
+        const serialized = typeof message === 'string' ? message : String(message ?? '')
+        if (!force && this.lastPublishedPayloads.get(topic) === serialized) {
+            return false
+        }
+        this.lastPublishedPayloads.set(topic, serialized)
+        this.mqttPublish(topic, serialized, debugType, maskedMessage)
+        return true
     }
 
     mqttPublish(topic, message, debugType, maskedMessage) {
@@ -139,12 +159,32 @@ export default class RingDevice {
     }
 
     async getUserInfo(userId) {
+        const cacheKey = `${this.locationId}:${userId}`
+        const now = Date.now()
+        const cached = this.userInfoCache.get(cacheKey)
+        if (cached) {
+            if (cached.expiresAt > now) {
+                this.userInfoCache.delete(cacheKey)
+                this.userInfoCache.set(cacheKey, cached)
+                return cached.value
+            }
+            this.userInfoCache.delete(cacheKey)
+        }
+
         const response = await this.device.location.restClient.request({
             url: `https://app.ring.com/api/v1/rs/users/summaries?locationId=${this.locationId}`,
             method: 'POST',
             json: [userId],
         })
-        return Array.isArray(response) && response.length > 0 ? response[0] : false
+        const user = Array.isArray(response) && response.length > 0 ? response[0] : false
+        if (user && typeof user === 'object') {
+            if (this.userInfoCache.size >= USER_INFO_CACHE_MAX) {
+                const oldestKey = this.userInfoCache.keys().next().value
+                this.userInfoCache.delete(oldestKey)
+            }
+            this.userInfoCache.set(cacheKey, { value: user, expiresAt: now + USER_INFO_CACHE_TTL_MS })
+        }
+        return user
     }
 
     async online() {
@@ -154,15 +194,12 @@ export default class RingDevice {
         const debugType = this.availabilityState === 'online' ? false : 'mqtt'
         this.availabilityState = 'online'
         this.mqttPublish(this.availabilityTopic, this.availabilityState, debugType)
-        await utils.sleep(2)
-        if (this.shutdown) {
-            return
-        }
     }
 
     offline() {
         const debugType = this.availabilityState === 'offline' ? false : 'mqtt'
         this.availabilityState = 'offline'
+        this.lastPublishedPayloads.clear()
         this.mqttPublish(this.availabilityTopic, this.availabilityState, debugType)
     }
 
@@ -178,5 +215,7 @@ export default class RingDevice {
             utils.event.off(topic, handler)
         })
         this.eventListeners.length = 0
+        this.lastPublishedPayloads.clear()
+        this.userInfoCache.clear()
     }
 }

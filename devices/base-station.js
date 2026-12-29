@@ -89,13 +89,13 @@ export default class BaseStation extends RingSocketDevice {
             const currentVolume = this.device.data.volume && !isNaN(this.device.data.volume)
                 ? Math.round(100 * this.device.data.volume)
                 : 0
-            this.mqttPublish(this.entity.volume.state_topic, currentVolume.toString())
+            this.mqttPublishIfChanged(this.entity.volume.state_topic, currentVolume.toString(), undefined, isPublish)
 
             if (isPublish) {
                 this.mqttPublish(`homeassistant/light/${this.locationId}/${this.deviceId}_audio/config`, '', false)
             }
         }
-        this.publishAttributes()
+        this.publishAttributes(isPublish)
     }
 
     processCommand(command, message) {

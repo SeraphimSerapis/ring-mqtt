@@ -190,7 +190,7 @@ export default class SecurityPanel extends RingSocketDevice {
         if (this.shutdown || !this.isOnline()) {
             return
         }
-        this.publishAlarmState()
+        this.publishAlarmState(true)
     }
 
     processCountdown(countdown) {
@@ -213,40 +213,45 @@ export default class SecurityPanel extends RingSocketDevice {
         const isPublish = Boolean(data === undefined)
 
         if (this.ringModeToMqttState().match(/pending|triggered/) || isPublish) {
-            this.publishAlarmState()
+            this.publishAlarmState(isPublish)
         }
 
         const sirenState = this.device.data.siren?.state === 'on' ? 'ON' : 'OFF'
-        this.mqttPublish(this.entity.siren.state_topic, sirenState)
+        this.mqttPublishIfChanged(this.entity.siren.state_topic, sirenState, undefined, isPublish)
 
         if (utils.config().enable_panic) {
             const policeState = this.device.data.alarmInfo?.state?.match(/burglar|panic/) ? 'ON' : 'OFF'
             if (policeState === 'ON') {
                 this.debug('Burglar alarm is triggered for ' + this.device.location.name)
             }
-            this.mqttPublish(this.entity.police.state_topic, policeState)
+            this.mqttPublishIfChanged(this.entity.police.state_topic, policeState, undefined, isPublish)
 
             const fireState = this.device.data.alarmInfo?.state?.match(/co|fire/) ? 'ON' : 'OFF'
             if (fireState === 'ON') {
                 this.debug('Fire alarm is triggered for ' + this.device.location.name)
             }
-            this.mqttPublish(this.entity.fire.state_topic, fireState)
+            this.mqttPublishIfChanged(this.entity.fire.state_topic, fireState, undefined, isPublish)
         }
     }
 
-    publishAlarmState() {
+    publishAlarmState(force = false) {
         this.data.publishedState = this.ringModeToMqttState()
-        this.mqttPublish(this.entity.alarm.state_topic, this.data.publishedState)
-        this.publishAlarmAttributes()
-        this.publishAttributes()
+        this.mqttPublishIfChanged(this.entity.alarm.state_topic, this.data.publishedState, undefined, force)
+        this.publishAlarmAttributes(force)
+        this.publishAttributes(force)
     }
 
-    publishAlarmAttributes() {
+    publishAlarmAttributes(force = false) {
         if (!this.data.publishedState.match(/arming|pending/)) {
             this.data.attributes.entrySecondsLeft = 0
             this.data.attributes.exitSecondsLeft = 0
         }
-        this.mqttPublish(this.entity.alarm.json_attributes_topic, JSON.stringify(this.data.attributes), 'attr')
+        this.mqttPublishIfChanged(
+            this.entity.alarm.json_attributes_topic,
+            JSON.stringify(this.data.attributes),
+            'attr',
+            force
+        )
     }
 
     processCommand(command, message) {

@@ -58,10 +58,15 @@ export default class Keypad extends RingSocketDevice {
         const currentVolume = this.device.data.volume && !isNaN(this.device.data.volume)
             ? Math.round(100 * this.device.data.volume)
             : 0
-        this.mqttPublish(this.entity.volume.state_topic, currentVolume.toString())
-        this.mqttPublish(this.entity.chirps.state_topic, this.device.data?.chirps === 'enabled' ? 'ON' : 'OFF')
+        this.mqttPublishIfChanged(this.entity.volume.state_topic, currentVolume.toString(), undefined, isPublish)
+        this.mqttPublishIfChanged(
+            this.entity.chirps.state_topic,
+            this.device.data?.chirps === 'enabled' ? 'ON' : 'OFF',
+            undefined,
+            isPublish
+        )
         this.publishMotionState(isPublish)
-        this.publishAttributes()
+        this.publishAttributes(isPublish)
     }
 
     publishMotionState(isPublish) {

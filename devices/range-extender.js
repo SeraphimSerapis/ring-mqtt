@@ -7,8 +7,8 @@ export default class RangeExtender extends RingSocketDevice {
         this.deviceData.name = this.device.location.name + ' Range Extender'
     }
 
-    publishState() {
+    publishState(data) {
         // This device only has attributes and attribute based entities
-        this.publishAttributes()
+        this.publishAttributes(data === undefined)
     }
 }

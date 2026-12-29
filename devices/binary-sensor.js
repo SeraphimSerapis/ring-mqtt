@@ -96,10 +96,10 @@ export default class BinarySensor extends RingSocketDevice {
     publishState(data) {
         const isPublish = Boolean(data === undefined)
         const contactState = this.device.data.faulted ? 'ON' : 'OFF'
-        this.mqttPublish(this.entity[this.entityName].state_topic, contactState)
+        this.mqttPublishIfChanged(this.entity[this.entityName].state_topic, contactState, undefined, isPublish)
         this.publishBypassModeState(isPublish)
         this.publishChirpToneState(isPublish)
-        this.publishAttributes()
+        this.publishAttributes(isPublish)
     }
 
     publishBypassModeState(isPublish) {

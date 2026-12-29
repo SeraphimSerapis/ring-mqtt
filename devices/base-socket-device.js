@@ -100,7 +100,7 @@ export default class RingSocketDevice extends RingDevice {
         }
     }
 
-    async publishAttributes() {
+    async publishAttributes(force = false) {
         const attributes = {
             ...(this.device.data.hasOwnProperty('acStatus') ? { acStatus: this.device.data.acStatus } : {}),
             ...(this.device.data.hasOwnProperty('alarmInfo') &&
@@ -152,7 +152,7 @@ export default class RingSocketDevice extends RingDevice {
                 }
                 : {}),
         }
-        this.mqttPublish(this.entity.info.state_topic, JSON.stringify(attributes), 'attr')
-        this.publishAttributeEntities(attributes)
+        this.mqttPublishIfChanged(this.entity.info.state_topic, JSON.stringify(attributes), 'attr', force)
+        this.publishAttributeEntities(attributes, force)
     }
 }
