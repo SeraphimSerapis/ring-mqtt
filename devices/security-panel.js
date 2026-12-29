@@ -273,7 +273,7 @@ export default class SecurityPanel extends RingSocketDevice {
 
         let retries = 5
         let setAlarmSuccess = false
-        while (retries-- > 0 && !setAlarmSuccess) {
+        while (retries-- > 0 && !setAlarmSuccess && !this.shutdown) {
             let bypassDevices = []
 
             if (message.toLowerCase() !== 'disarm') {
@@ -295,7 +295,7 @@ export default class SecurityPanel extends RingSocketDevice {
 
             setAlarmSuccess = await this.trySetAlarmMode(message, bypassDevices.map((d) => d.id))
 
-            if (!setAlarmSuccess) {
+            if (!setAlarmSuccess && retries > 0 && !this.shutdown) {
                 await utils.sleep(10)
             }
         }

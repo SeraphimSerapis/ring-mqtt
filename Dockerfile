@@ -14,7 +14,8 @@ RUN npm ci --omit=dev --no-audit --no-fund && \
         node_modules/mqtt/test \
         node_modules/mqtt/types \
         node_modules/mqtt/bin && \
-    find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.ts' -o -name '*.md' \) -delete
+    find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.ts' -o -name '*.md' \) -delete && \
+    chmod -R a+rX node_modules
 
 FROM alpine:3.23
 
@@ -32,12 +33,12 @@ COPY --chown=node:node package.json ring-mqtt.js init-ring-mqtt.js healthcheck.j
 COPY --chown=node:node lib ./lib
 COPY --chown=node:node devices ./devices
 
-RUN chmod -R a+rX /app/ring-mqtt
+RUN chmod -R a+rX package.json ring-mqtt.js init-ring-mqtt.js healthcheck.js lib devices
 
 ENV LANG="C.UTF-8" \
     NODE_ENV="production" \
     RUNMODE="docker" \
-    DEBUG="ring-*" \
+    DEBUG="ring-mqtt" \
     HEALTH_PORT="8080"
 
 USER 1000:1000
