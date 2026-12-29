@@ -28,6 +28,9 @@ export default class BaseStation extends RingSocketDevice {
             const origVolume = this.device.data.volume && !isNaN(this.device.data.volume) ? this.device.data.volume : 0
             const testVolume = origVolume === 1 ? 0.99 : origVolume + 0.01
             await this.device.setVolume(testVolume)
+            if (this.shutdown) {
+                return
+            }
             await this.waitVolumeProbe(1000)
             if (this.shutdown) {
                 return

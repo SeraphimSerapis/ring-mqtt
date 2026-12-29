@@ -122,5 +122,7 @@ jobs:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           while IFS= read -r tag; do
-            [ -n "$tag" ] && docker push "$tag"
+            if [ -n "$tag" ]; then
+              docker push "$tag"
+            fi
           done <<< "$TAGS"

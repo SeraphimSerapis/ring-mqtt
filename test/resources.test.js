@@ -5,6 +5,7 @@ import ring from '../lib/ring.js'
 import { getReconnectDelay, Location } from '../lib/ring-client/location.js'
 import { RingRestClient } from '../lib/ring-client/rest-client.js'
 import state from '../lib/state.js'
+import utils from '../lib/utils.js'
 
 describe('resource hardening invariants', () => {
     it('bounds WebSocket reconnect backoff between 800ms and 60s', () => {
@@ -117,13 +118,51 @@ describe('resource hardening invariants', () => {
             assert.equal(p1, p2)
             await p1
             // Should publish 2 times cleanly (not 3-4 stacked concurrent publishes) and honor pending trigger
-            assert.ok(publishCalls >= 2 && publishCalls <= 3, `unexpected publishCalls=${publishCalls}`)
+            assert.equal(publishCalls, 2)
             assert.equal(ring.republishLoops.size, 0)
         } finally {
             ring.devices = prevDevices
             ring.mqttConnected = prevMqtt
             ring.republishCount = prevCount
             ring.shuttingDown = prevShuttingDown
+        }
+    })
+
+    it('honors mid-cycle ha_status online reset during active publishDevices loop', async () => {
+        const prevDevices = ring.devices
+        const prevMqtt = ring.mqttConnected
+        const prevCount = ring.republishCount
+        const prevShuttingDown = ring.shuttingDown
+
+        let publishCalls = 0
+        const fakeLocation = {
+            locationId: 'loc-ha-reset',
+            onConnected: new BehaviorSubject(true),
+        }
+        ring.registerListeners()
+        ring.devices = [{ locationId: 'loc-ha-reset', publish: () => { publishCalls++ } }]
+        ring.mqttConnected = true
+        ring.shuttingDown = false
+        ring.republishCount = 2
+
+        try {
+            const p = ring.publishDevices(fakeLocation, 0.01)
+            await new Promise((r) => setTimeout(r, 5))
+            utils.event.emit('ha_status', 'homeassistant/status', 'online')
+            await p
+            // Initial publish (1) + full 6-cycle HA birth reset = 7 total
+            assert.equal(publishCalls, 7)
+            assert.equal(ring.republishCount, 0)
+            assert.equal(ring.republishLoops.size, 0)
+        } finally {
+            ring.devices = prevDevices
+            ring.mqttConnected = prevMqtt
+            ring.republishCount = prevCount
+            ring.shuttingDown = prevShuttingDown
+            if (ring.tokenWatchInterval) {
+                clearInterval(ring.tokenWatchInterval)
+                ring.tokenWatchInterval = null
+            }
         }
     })
 })
