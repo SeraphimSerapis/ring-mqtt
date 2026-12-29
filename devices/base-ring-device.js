@@ -13,6 +13,7 @@ export default class RingDevice {
         this.shutdown = false
         this.attributeTimer = null
         this.subscriptions = []
+        this.eventListeners = []
 
         this.isOnline = () => this.availabilityState === 'online'
 
@@ -33,6 +34,9 @@ export default class RingDevice {
     }
 
     async publishDiscovery() {
+        if (this.shutdown) {
+            return
+        }
         const debugMsg = this.availabilityState === 'unpublished' ? 'Publishing new ' : 'Republishing existing '
         this.debug(debugMsg + 'device id: ' + this.deviceId, 'disc')
 
@@ -99,14 +103,20 @@ export default class RingDevice {
                     .forEach((topic) => {
                         this.entity[entityKey][topic] = discoveryMessage[topic]
                         if (topic.match('command_topic')) {
-                            utils.event.emit('mqtt_subscribe', discoveryMessage[topic])
-                            utils.event.on(discoveryMessage[topic], (command, message) => {
+                            const commandTopic = discoveryMessage[topic]
+                            utils.event.emit('mqtt_subscribe', commandTopic)
+                            const handler = (command, message) => {
+                                if (this.shutdown) {
+                                    return
+                                }
                                 if (message) {
                                     this.processCommand(command, message)
                                 } else {
                                     this.debug(`Received invalid or null value to command topic ${command}`)
                                 }
-                            })
+                            }
+                            this.eventListeners.push({ topic: commandTopic, handler })
+                            utils.event.on(commandTopic, handler)
                         }
                     })
             }
@@ -182,6 +192,9 @@ export default class RingDevice {
         this.availabilityState = 'online'
         this.mqttPublish(this.availabilityTopic, this.availabilityState, debugType)
         await utils.sleep(2)
+        if (this.shutdown) {
+            return
+        }
     }
 
     offline() {
@@ -198,5 +211,9 @@ export default class RingDevice {
         }
         this.subscriptions.forEach((sub) => sub.unsubscribe())
         this.subscriptions.length = 0
+        this.eventListeners.forEach(({ topic, handler }) => {
+            utils.event.off(topic, handler)
+        })
+        this.eventListeners.length = 0
     }
 }

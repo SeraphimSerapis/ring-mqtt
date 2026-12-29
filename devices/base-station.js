@@ -24,20 +24,29 @@ export default class BaseStation extends RingSocketDevice {
     }
 
     async detectVolumeAccess() {
+        let origVolume
+        let volumeChanged = false
         try {
-            const origVolume = this.device.data.volume && !isNaN(this.device.data.volume) ? this.device.data.volume : 0
+            origVolume = this.device.data.volume && !isNaN(this.device.data.volume) ? this.device.data.volume : 0
             const testVolume = origVolume === 1 ? 0.99 : origVolume + 0.01
             await this.device.setVolume(testVolume)
+            volumeChanged = true
             if (this.shutdown) {
+                await this.device.setVolume(origVolume).catch(() => {})
                 return
             }
             await this.waitVolumeProbe(1000)
             if (this.shutdown) {
+                await this.device.setVolume(origVolume).catch(() => {})
                 return
             }
             if (this.device.data.volume === testVolume) {
                 this.debug('Account has access to set volume on base station, enabling volume control')
                 await this.device.setVolume(origVolume)
+                volumeChanged = false
+                if (this.shutdown) {
+                    return
+                }
                 this.entity.volume = {
                     component: 'number',
                     category: 'config',
@@ -46,10 +55,16 @@ export default class BaseStation extends RingSocketDevice {
                     mode: 'slider',
                     icon: 'hass:volume-high',
                 }
+                if (this.entity.info?.published) {
+                    await this.publishDiscovery()
+                }
             } else {
                 this.debug('Account does not have access to set volume on base station, disabling volume control')
             }
         } catch (err) {
+            if (volumeChanged && origVolume !== undefined) {
+                await this.device.setVolume(origVolume).catch(() => {})
+            }
             this.debug(`Base station volume capability check skipped: ${err.message}`)
         }
     }
@@ -70,7 +85,7 @@ export default class BaseStation extends RingSocketDevice {
     publishState(data) {
         const isPublish = Boolean(data === undefined)
 
-        if (this.entity.hasOwnProperty('volume')) {
+        if (this.entity.volume?.state_topic) {
             const currentVolume = this.device.data.volume && !isNaN(this.device.data.volume)
                 ? Math.round(100 * this.device.data.volume)
                 : 0

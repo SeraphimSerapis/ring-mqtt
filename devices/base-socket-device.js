@@ -22,13 +22,28 @@ export default class RingSocketDevice extends RingDevice {
         )
     }
 
+    isLocationConnected() {
+        const onConnected = this.device?.location?.onConnected
+        return typeof onConnected?.getValue === 'function' ? Boolean(onConnected.getValue()) : true
+    }
+
     async publish(locationConnected) {
-        if (locationConnected) {
-            await this.publishDiscovery()
-            await utils.sleep(2)
-            await this.online()
-            this.publishState()
+        if (!locationConnected || this.shutdown || !this.isLocationConnected()) {
+            return
         }
+        await this.publishDiscovery()
+        if (this.shutdown || !this.isLocationConnected()) {
+            return
+        }
+        await utils.sleep(2)
+        if (this.shutdown || !this.isLocationConnected()) {
+            return
+        }
+        await this.online()
+        if (this.shutdown || !this.isOnline() || !this.isLocationConnected()) {
+            return
+        }
+        this.publishState()
     }
 
     initAttributeEntities(primaryAttribute) {
