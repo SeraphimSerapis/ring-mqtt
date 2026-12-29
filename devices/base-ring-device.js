@@ -1,6 +1,7 @@
 import { styleText } from 'node:util'
 import state from '../lib/state.js'
 import utils from '../lib/utils.js'
+import { buildDiscoveryPayload } from './ha-discovery.js'
 
 // Base class with functions common to all Ring Alarm devices
 export default class RingDevice {
@@ -39,59 +40,21 @@ export default class RingDevice {
         }
         const debugMsg = this.availabilityState === 'unpublished' ? 'Publishing new ' : 'Republishing existing '
         this.debug(debugMsg + 'device id: ' + this.deviceId, 'disc')
+        const disarmCode = utils.config().disarm_code
 
         Object.keys(this.entity).forEach((entityKey) => {
             const entity = this.entity[entityKey]
-            const entityTopic = `${this.deviceTopic}/${entityKey}`
-            const entityStateTopic = entity.hasOwnProperty('parent_state_topic')
-                ? `${this.deviceTopic}/${entity.parent_state_topic}`
-                : `${entityTopic}/state`
+            const { configTopic, discoveryMessage } = buildDiscoveryPayload({
+                entity,
+                entityKey,
+                deviceId: this.deviceId,
+                locationId: this.locationId,
+                deviceTopic: this.deviceTopic,
+                availabilityTopic: this.availabilityTopic,
+                deviceData: this.deviceData,
+                disarmCode,
+            })
 
-            const discoveryMessage = {
-                ...(entity.hasOwnProperty('isMainEntity') || entity.hasOwnProperty('name')
-                    ? { name: entity.hasOwnProperty('name') ? entity.name : '' }
-                    : { name: `${entityKey.replace(/_/g, ' ').replace(/(^\w{1})|(\s+\w{1})/g, (letter) => letter.toUpperCase())}` }),
-                ...(entity.hasOwnProperty('isMainEntity') || entity.hasOwnProperty('unique_id')
-                    ? { unique_id: entity.hasOwnProperty('unique_id') ? entity.unique_id : `${this.deviceId}` }
-                    : { unique_id: `${this.deviceId}_${entityKey}` }),
-                state_topic: entityStateTopic,
-                ...(entity.component.match(/^(switch|number|alarm_control_panel|select)$/)
-                    ? { command_topic: `${entityTopic}/command` }
-                    : {}),
-                ...(entity.hasOwnProperty('device_class') ? { device_class: entity.device_class } : {}),
-                ...(entity.hasOwnProperty('unit_of_measurement') ? { unit_of_measurement: entity.unit_of_measurement } : {}),
-                ...(entity.hasOwnProperty('state_class') ? { state_class: entity.state_class } : {}),
-                ...(entity.hasOwnProperty('value_template') ? { value_template: entity.value_template } : {}),
-                ...(entity.hasOwnProperty('min') ? { min: entity.min } : {}),
-                ...(entity.hasOwnProperty('max') ? { max: entity.max } : {}),
-                ...(entity.hasOwnProperty('mode') ? { mode: entity.mode } : {}),
-                ...(entity.hasOwnProperty('category') ? { entity_category: entity.category } : {}),
-                ...(entity.hasOwnProperty('attributes')
-                    ? { json_attributes_topic: `${entityTopic}/attributes` }
-                    : entityKey === 'info'
-                        ? { json_attributes_topic: `${entityStateTopic}` }
-                        : {}),
-                ...(entity.hasOwnProperty('icon')
-                    ? { icon: entity.icon }
-                    : entityKey === 'info'
-                        ? { icon: 'mdi:information-outline' }
-                        : {}),
-                ...(entity.component === 'alarm_control_panel'
-                    ? {
-                        supported_features: ['arm_home', 'arm_away'],
-                        code_arm_required: false,
-                        code_disarm_required: Boolean(utils.config().disarm_code),
-                        ...(utils.config().disarm_code ? { code: utils.config().disarm_code.toString() } : {}),
-                    }
-                    : {}),
-                ...(entity.component === 'select' ? { options: entity.options } : {}),
-                availability_topic: this.availabilityTopic,
-                payload_available: 'online',
-                payload_not_available: 'offline',
-                device: this.deviceData,
-            }
-
-            const configTopic = `homeassistant/${entity.component}/${this.locationId}/${this.deviceId}_${entityKey}/config`
             this.debug(`HASS config topic: ${configTopic}`, 'disc')
             this.debug(discoveryMessage, 'disc')
             this.mqttPublish(configTopic, JSON.stringify(discoveryMessage), false)

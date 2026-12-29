@@ -1,6 +1,11 @@
-import { allAlarmStates } from '../lib/ring-client/index.js'
 import state from '../lib/state.js'
 import utils from '../lib/utils.js'
+import {
+    resolveBypassDevices,
+    resolveEventTimestamp,
+    ringModeToMqttState,
+    selectAlarmImpulse,
+} from './alarm-helpers.js'
 import RingSocketDevice from './base-socket-device.js'
 
 export default class SecurityPanel extends RingSocketDevice {
@@ -91,24 +96,7 @@ export default class SecurityPanel extends RingSocketDevice {
     }
 
     ringModeToMqttState(mode) {
-        if (!mode) {
-            if (this.device.data.mode?.match(/some|all/) && this.device.data?.transitionDelayEndTimestamp - Date.now() > 0) {
-                return 'arming'
-            } else if (allAlarmStates.includes(this.device.data.alarmInfo?.state)) {
-                return this.device.data.alarmInfo.state === 'entry-delay' ? 'pending' : 'triggered'
-            }
-        }
-
-        switch (mode ? mode : this.device.data.mode) {
-            case 'none':
-                return 'disarmed'
-            case 'some':
-                return 'armed_home'
-            case 'all':
-                return 'armed_away'
-            default:
-                return 'unknown'
-        }
+        return ringModeToMqttState(this.device.data, mode)
     }
 
     async initAlarmAttributes() {
@@ -139,9 +127,7 @@ export default class SecurityPanel extends RingSocketDevice {
     }
 
     async updateAlarmAttributes(message, attrPrefix) {
-        const rawTs = message?.context?.eventOccurredTsMs
-        const validDate = typeof rawTs === 'number' && Number.isFinite(rawTs) ? new Date(rawTs) : null
-        const eventTs = validDate && !Number.isNaN(validDate.getTime()) ? validDate.getTime() : Date.now()
+        const { eventTs, isoTime } = resolveEventTimestamp(message)
 
         if (this.lastEventTs[attrPrefix] !== undefined && eventTs < this.lastEventTs[attrPrefix]) {
             return false
@@ -174,12 +160,12 @@ export default class SecurityPanel extends RingSocketDevice {
 
         this.lastEventTs[attrPrefix] = eventTs
         this.data.attributes[`${attrPrefix}By`] = initiatingUser
-        this.data.attributes[`${attrPrefix}Time`] = new Date(eventTs).toISOString()
+        this.data.attributes[`${attrPrefix}Time`] = isoTime
         return true
     }
 
     async processAlarmMode(message) {
-        const impulse = message.body[0].impulse.v1.find((i) => i.impulseType.match(/some|all|none|exit-delay|alarm-cleared/))
+        const impulse = selectAlarmImpulse(message)
         if (!impulse) {
             return
         }
@@ -344,14 +330,7 @@ export default class SecurityPanel extends RingSocketDevice {
             let bypassDevices = []
 
             if (message.toLowerCase() !== 'disarm') {
-                const savedStates = state.getAllSavedStates()
-
-                bypassDevices = this.bypassCapableDevices
-                    .filter((device) =>
-                        savedStates[device.id]?.bypass_mode === 'Always' ||
-                        (savedStates[device.id]?.bypass_mode === 'Faulted' && device.data.faulted)
-                    )
-                    .map((d) => ({ name: `${d.name} [${savedStates[d.id].bypass_mode}]`, id: d.id }))
+                bypassDevices = resolveBypassDevices(this.bypassCapableDevices, state.getAllSavedStates())
 
                 if (bypassDevices.length > 0) {
                     this.debug(`The following sensors will be bypassed [Reason]: ${bypassDevices.map((d) => d.name).join(', ')}`)
