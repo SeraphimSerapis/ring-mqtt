@@ -38,6 +38,35 @@ async function getRefreshToken(systemId) {
     return generatedToken.refresh_token
 }
 
+function isPlainObject(value) {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+export async function saveTokenToStateFile(stateFile, newRefreshToken, systemId) {
+    let latestData = { ring_token: '', systemId, devices: {} }
+    if (fs.existsSync(stateFile)) {
+        try {
+            const parsed = JSON.parse(await readFile(stateFile, 'utf8'))
+            if (isPlainObject(parsed)) {
+                latestData = parsed
+            }
+        } catch {
+            // Preserve newly generated token if on-disk file became unreadable
+        }
+    }
+
+    if (!latestData.systemId || typeof latestData.systemId !== 'string') {
+        latestData.systemId = systemId
+    }
+    if (!isPlainObject(latestData.devices)) {
+        latestData.devices = {}
+    }
+    latestData.ring_token = newRefreshToken
+
+    await writeFileAtomic(stateFile, JSON.stringify(latestData), { mode: 0o600 })
+    return latestData
+}
+
 const main = async () => {
     const repoDir = dirname(fileURLToPath(import.meta.url))
     const dataDir = process.env.RING_DATA_DIR || (
@@ -49,7 +78,11 @@ const main = async () => {
     if (fs.existsSync(stateFile)) {
         console.log(`Reading existing state file: ${stateFile}`)
         try {
-            stateData = JSON.parse(await readFile(stateFile, 'utf8'))
+            const parsed = JSON.parse(await readFile(stateFile, 'utf8'))
+            if (!isPlainObject(parsed)) {
+                throw new Error('State file must contain a JSON object')
+            }
+            stateData = parsed
         } catch (err) {
             console.error(err.message)
             console.error(`Saved state file ${stateFile} exists but could not be parsed.`)
@@ -57,15 +90,16 @@ const main = async () => {
         }
     }
 
-    if (!stateData.systemId) {
+    if (!stateData.systemId || typeof stateData.systemId !== 'string') {
         stateData.systemId = createHash('sha256').update(randomBytes(32)).digest('hex')
     }
-    if (!stateData.devices || Array.isArray(stateData.devices)) {
+    if (!isPlainObject(stateData.devices)) {
         stateData.devices = {}
     }
 
+    let newRefreshToken
     try {
-        stateData.ring_token = await getRefreshToken(stateData.systemId)
+        newRefreshToken = await getRefreshToken(stateData.systemId)
     } catch (err) {
         console.error(err.message || err)
         console.error('Please re-run this tool to retry authentication.')
@@ -73,13 +107,26 @@ const main = async () => {
     }
 
     try {
-        await writeFileAtomic(stateFile, JSON.stringify(stateData), { mode: 0o600 })
+        const saved = await saveTokenToStateFile(stateFile, newRefreshToken, stateData.systemId)
         console.log(`State file ${stateFile} saved with updated refresh token.`)
-        console.log(`Device name: ring-mqtt-${stateData.systemId.slice(-5)}`)
+        console.log(`Device name: ring-mqtt-${saved.systemId.slice(-5)}`)
     } catch (err) {
         console.error(`Saving state file ${stateFile} failed:`, err.message)
         process.exit(1)
     }
 }
 
-main()
+function isEntryPoint() {
+    if (!process.argv[1]) {
+        return false
+    }
+    try {
+        return fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1])
+    } catch {
+        return false
+    }
+}
+
+if (isEntryPoint()) {
+    main()
+}
