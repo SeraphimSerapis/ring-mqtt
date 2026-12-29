@@ -1,4 +1,15 @@
+.git
+.github
+.gitignore
+.gitattributes
+.DS_Store
 node_modules
 npm-debug.log
 config.json
-.DS_Store
+ring-state.json
+docs
+test
+eslint.config.js
+README.md
+LICENSE
+*.md

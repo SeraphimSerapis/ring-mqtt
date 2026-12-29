@@ -1,116 +1,84 @@
 #!/usr/bin/env node
-import fs from 'fs'
-import { dirname } from 'path'
-import { fileURLToPath } from 'url'
-import { readFile } from 'fs/promises'
-import writeFileAtomic from 'write-file-atomic'
-import { createHash, randomBytes } from 'crypto'
-import { RingRestClient } from '@tsightler/ring-client-api/rest-client'
-import { requestInput } from './node_modules/@tsightler/ring-client-api/lib/util.js'
+import fs from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import writeFileAtomic from './lib/atomic-write.js'
+import { requestHiddenInput, requestInput, RingRestClient } from './lib/ring-client/index.js'
 
 async function getRefreshToken(systemId) {
-    let generatedToken
     const email = await requestInput('Email: ')
-    const password = await requestInput('Password: ')
+    const password = await requestHiddenInput('Password: ')
     const restClient = new RingRestClient({
         email,
         password,
         controlCenterDisplayName: `ring-mqtt-${systemId.slice(-5)}`,
-        systemId: systemId
+        systemId,
     })
+
     try {
-        await restClient.getCurrentAuth()
-    } catch(err) {
+        const auth = await restClient.getCurrentAuth()
+        if (auth?.refresh_token) {
+            return auth.refresh_token
+        }
+    } catch (err) {
         if (restClient.using2fa) {
-            console.log('Username/Password was accepted, waiting for 2FA code to be entered.')
+            console.log(restClient.promptFor2fa || 'Username/Password accepted, enter 2FA code.')
         } else {
-            throw(err.message)
+            throw err
         }
     }
 
-    while(!generatedToken) {
-        const code = await requestInput('2FA Code: ')
-        try {
-            generatedToken = await restClient.getAuth(code)
-            return generatedToken.refresh_token
-        } catch {
-            throw('Failed to validate the entered 2FA code. (error: invalid_code)')
-        }
+    const code = await requestInput('2FA Code: ')
+    const generatedToken = await restClient.getAuth(code)
+    if (!generatedToken?.refresh_token) {
+        throw new Error('Failed to validate the entered 2FA code.')
     }
+    return generatedToken.refresh_token
 }
 
-const main = async() => {
-    let refresh_token
-    let stateData = {}
-    // If running in Docker set state file path as appropriate
-    const stateFile = (fs.existsSync('/etc/cont-init.d/ring-mqtt.sh'))
-        ? '/data/ring-state.json'
-        : dirname(fileURLToPath(new URL(import.meta.url)))+'/ring-state.json'
+const main = async () => {
+    const repoDir = dirname(fileURLToPath(import.meta.url))
+    const dataDir = process.env.RING_DATA_DIR || (
+        process.env.RUNMODE === 'docker' || fs.existsSync('/data') ? '/data' : repoDir
+    )
+    const stateFile = join(dataDir, 'ring-state.json')
 
-    const configFile = (fs.existsSync('/etc/cont-init.d/ring-mqtt.sh'))
-        ? '/data/config.json'
-        : dirname(fileURLToPath(new URL(import.meta.url)))+'/config.json'
-
+    let stateData = { ring_token: '', systemId: '', devices: {} }
     if (fs.existsSync(stateFile)) {
-        console.log('Reading latest data from state file: '+stateFile)
+        console.log(`Reading existing state file: ${stateFile}`)
         try {
-            stateData = JSON.parse(await readFile(stateFile))
-        } catch(err) {
-            console.log(err.message)
-            console.log('Saved state file '+stateFile+' exist but could not be parsed!')
-            console.log('To create new state file please rename/delete existing file and re-run this tool.')
+            stateData = JSON.parse(await readFile(stateFile, 'utf8'))
+        } catch (err) {
+            console.error(err.message)
+            console.error(`Saved state file ${stateFile} exists but could not be parsed.`)
             process.exit(1)
         }
     }
 
-    if (!stateData.hasOwnProperty('systemId') || (stateData.hasOwnProperty('systemId') && !stateData.systemId)) {
-        stateData.systemId = (createHash('sha256').update(randomBytes(32)).digest('hex'))
+    if (!stateData.systemId) {
+        stateData.systemId = createHash('sha256').update(randomBytes(32)).digest('hex')
+    }
+    if (!stateData.devices || Array.isArray(stateData.devices)) {
+        stateData.devices = {}
     }
 
     try {
-        refresh_token = await getRefreshToken(stateData.systemId)
-    } catch(err) {
-        console.log(err)
-        console.log('Please re-run this tool to retry authentication.')
+        stateData.ring_token = await getRefreshToken(stateData.systemId)
+    } catch (err) {
+        console.error(err.message || err)
+        console.error('Please re-run this tool to retry authentication.')
         process.exit(1)
     }
 
-    stateData.ring_token = refresh_token
-
     try {
-        await writeFileAtomic(stateFile, JSON.stringify(stateData))
+        await writeFileAtomic(stateFile, JSON.stringify(stateData), { mode: 0o600 })
         console.log(`State file ${stateFile} saved with updated refresh token.`)
         console.log(`Device name: ring-mqtt-${stateData.systemId.slice(-5)}`)
     } catch (err) {
-        console.log('Saving state file '+stateFile+' failed with error: ')
-        console.log(err)
-    }
-
-    if (!fs.existsSync(configFile)) {
-        try {
-            const configData = {
-                "mqtt_url": "mqtt://localhost:1883",
-                "mqtt_options": "",
-                "livestream_user": "",
-                "livestream_pass": "",
-                "disarm_code": "",
-                "enable_cameras": true,
-                "enable_modes": false,
-                "enable_panic": false,
-                "hass_topic": "homeassistant/status",
-                "ring_topic": "ring",
-                "location_ids": []
-            }
-
-            const mqttUrl = await requestInput('MQTT URL (enter to skip and edit config manually): ')
-            configData.mqtt_url = mqttUrl ? mqttUrl : configData.mqtt_url
-
-            await writeFileAtomic(configFile, JSON.stringify(configData, null, 4))
-            console.log('New config file written to '+configFile)
-        } catch (err) {
-            console.log('Failed to create new config file at '+stateFile)
-            console.log(err)
-        }
+        console.error(`Saving state file ${stateFile} failed:`, err.message)
+        process.exit(1)
     }
 }
 

@@ -1,5 +1,5 @@
-import RingSocketDevice from './base-socket-device.js'
 import utils from '../lib/utils.js'
+import RingSocketDevice from './base-socket-device.js'
 
 export default class BaseStation extends RingSocketDevice {
     constructor(deviceInfo) {
@@ -11,23 +11,30 @@ export default class BaseStation extends RingSocketDevice {
     }
 
     async detectVolumeAccess() {
-        const origVolume = (this.device.data.volume && !isNaN(this.device.data.volume) ? this.device.data.volume : 0)
-        const testVolume = (origVolume === 1) ? .99 : origVolume+.01
-        this.device.setVolume(testVolume)
-        await utils.sleep(1)
-        if (this.device.data.volume === testVolume) {
-            this.debug('Account has access to set volume on base station, enabling volume control')
-            this.device.setVolume(origVolume)
-            this.entity.volume = {
-                component: 'number',
-                category: 'config',
-                min: 0,
-                max: 100,
-                mode: 'slider',
-                icon: 'hass:volume-high'
+        try {
+            const origVolume = this.device.data.volume && !isNaN(this.device.data.volume) ? this.device.data.volume : 0
+            const testVolume = origVolume === 1 ? 0.99 : origVolume + 0.01
+            await this.device.setVolume(testVolume)
+            await utils.sleep(1)
+            if (this.shutdown) {
+                return
             }
-        } else {
-            this.debug('Account does not have access to set volume on base station, disabling volume control')
+            if (this.device.data.volume === testVolume) {
+                this.debug('Account has access to set volume on base station, enabling volume control')
+                await this.device.setVolume(origVolume)
+                this.entity.volume = {
+                    component: 'number',
+                    category: 'config',
+                    min: 0,
+                    max: 100,
+                    mode: 'slider',
+                    icon: 'hass:volume-high',
+                }
+            } else {
+                this.debug('Account does not have access to set volume on base station, disabling volume control')
+            }
+        } catch (err) {
+            this.debug(`Base station volume capability check skipped: ${err.message}`)
         }
     }
 
@@ -35,18 +42,18 @@ export default class BaseStation extends RingSocketDevice {
         const isPublish = Boolean(data === undefined)
 
         if (this.entity.hasOwnProperty('volume')) {
-            const currentVolume = (this.device.data.volume && !isNaN(this.device.data.volume) ? Math.round(100 * this.device.data.volume) : 0)
+            const currentVolume = this.device.data.volume && !isNaN(this.device.data.volume)
+                ? Math.round(100 * this.device.data.volume)
+                : 0
             this.mqttPublish(this.entity.volume.state_topic, currentVolume.toString())
 
-            // Eventually remove this but for now this attempts to delete the old light component based volume control from Home Assistant
             if (isPublish) {
-                this.mqttPublish('homeassistant/light/'+this.locationId+'/'+this.deviceId+'_audio/config', '', false)
+                this.mqttPublish(`homeassistant/light/${this.locationId}/${this.deviceId}_audio/config`, '', false)
             }
         }
         this.publishAttributes()
     }
 
-    // Process messages from MQTT command topic
     processCommand(command, message) {
         const entityKey = command.split('/')[0]
         switch (command) {
@@ -54,23 +61,21 @@ export default class BaseStation extends RingSocketDevice {
                 if (this.entity.hasOwnProperty(entityKey)) {
                     this.setVolumeLevel(message)
                 }
-                break;
+                break
             default:
                 this.debug(`Received message to unknown command topic: ${command}`)
         }
     }
 
-    // Set volume level on received MQTT command message
     setVolumeLevel(message) {
-        const volume = message
-        this.debug(`Received set volume level to ${volume}%`)
-        if (isNaN(message)) {
-                this.debug('Volume command received but value is not a number')
-        } else if (!(message >= 0 && message <= 100)) {
+        const volume = Number(message)
+        this.debug(`Received set volume level to ${message}%`)
+        if (isNaN(volume)) {
+            this.debug('Volume command received but value is not a number')
+        } else if (!(volume >= 0 && volume <= 100)) {
             this.debug('Volume command received but out of range (0-100)')
         } else {
-            this.device.setVolume(volume/100)
+            this.device.setVolume(volume / 100)
         }
     }
-
 }

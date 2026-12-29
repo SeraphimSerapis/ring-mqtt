@@ -1,15 +1,14 @@
+import { RingDeviceType } from '../lib/ring-client/index.js'
 import RingSocketDevice from './base-socket-device.js'
-import { RingDeviceType } from '@tsightler/ring-client-api'
 
-// Helper functions
 function chirpToMqttState(chirp) {
-    return chirp.replace('cowbell', 'dinner-bell')
-                .replace('none', 'disabled')
-                .replace("-", " ")
-                .replace(/(^\w{1})|(\s+\w{1})/g, letter => letter.toUpperCase())
+    return chirp
+        .replace('cowbell', 'dinner-bell')
+        .replace('none', 'disabled')
+        .replace('-', ' ')
+        .replace(/(^\w{1})|(\s+\w{1})/g, (letter) => letter.toUpperCase())
 }
 
-// Main device class
 export default class BinarySensor extends RingSocketDevice {
     constructor(deviceInfo) {
         super(deviceInfo, 'alarm')
@@ -18,66 +17,48 @@ export default class BinarySensor extends RingSocketDevice {
         let bypass_modes = false
         this.securityPanel = deviceInfo.securityPanel
 
-        // Override icons and and topics
         switch (this.device.deviceType) {
             case RingDeviceType.ContactSensor:
                 this.entityName = 'contact'
                 this.deviceData.mdl = 'Contact Sensor'
-                device_class = (this.device.data.subCategoryId == 2) ? 'window' : 'door'
-                bypass_modes = [ 'Never', 'Faulted', 'Always' ]
-                break;
+                device_class = this.device.data.subCategoryId == 2 ? 'window' : 'door'
+                bypass_modes = ['Never', 'Faulted', 'Always']
+                break
             case RingDeviceType.MotionSensor:
                 this.entityName = 'motion'
-                this.deviceData.mdl = 'Motion Sensor',
+                this.deviceData.mdl = 'Motion Sensor'
                 device_class = 'motion'
-                bypass_modes = [ 'Never', 'Always' ]
-                break;
-            case RingDeviceType.RetrofitZone:
-                this.entityName = 'zone'
-                this.deviceData.mdl = 'Retrofit Zone'
-                device_class = 'safety'
-                bypass_modes = [ 'Never', 'Faulted', 'Always' ]
-                break;
-            case RingDeviceType.TiltSensor:
-                this.entityName = 'tilt'
-                this.deviceData.mdl = 'Tilt Sensor'
-                device_class = 'garage_door'
-                bypass_modes = [ 'Never', 'Faulted', 'Always' ]
-                break;
+                bypass_modes = ['Never', 'Always']
+                break
             case RingDeviceType.GlassbreakSensor:
                 this.entityName = 'glassbreak'
                 this.deviceData.mdl = 'Glassbreak Sensor'
                 device_class = 'safety'
-                bypass_modes = [ 'Never', 'Always' ]
-                break;
+                bypass_modes = ['Never', 'Always']
+                break
             default:
                 delete this.securityPanel
-                if (this.device.name.toLowerCase().includes('motion')) {
-                    this.entityName = 'motion'
-                    this.deviceData.mdl = 'Motion Sensor',
-                    device_class = 'motion'
-                } else {
-                    this.entityName = 'binary_sensor'
-                    this.deviceData.mdl = 'Generic Binary Sensor'
-                }
+                this.entityName = 'binary_sensor'
+                this.deviceData.mdl = 'Generic Binary Sensor'
         }
 
         this.entity[this.entityName] = {
             component: 'binary_sensor',
-            ...device_class ? { device_class: device_class } : {},
-            isMainEntity: true
+            ...(device_class ? { device_class } : {}),
+            isMainEntity: true,
         }
 
-        // Only official Ring sensors can be bypassed
         if (bypass_modes) {
             const savedState = this.getSavedState()
             this.data = {
-                bypass_mode: savedState?.bypass_mode ? savedState.bypass_mode[0].toUpperCase() + savedState.bypass_mode.slice(1) : 'Never',
-                published_bypass_mode: false
+                bypass_mode: savedState?.bypass_mode
+                    ? savedState.bypass_mode[0].toUpperCase() + savedState.bypass_mode.slice(1)
+                    : 'Never',
+                published_bypass_mode: false,
             }
             this.entity.bypass_mode = {
                 component: 'select',
-                options: bypass_modes
+                options: bypass_modes,
             }
             this.updateDeviceState()
         }
@@ -89,25 +70,24 @@ export default class BinarySensor extends RingSocketDevice {
                 component: 'select',
                 options: [
                     'Disabled', 'Ding Dong', 'Harp', 'Navi', 'Wind Chime',
-                    'Dinner Bell', 'Echo', 'Ping Pong', 'Siren', 'Sonar', 'Xylophone'
-                ]
+                    'Dinner Bell', 'Echo', 'Ping Pong', 'Siren', 'Sonar', 'Xylophone',
+                ],
             }
-            this.securityPanel.onData.subscribe(() => {
-                if (this?.securityPanel?.data?.chirps?.[this.device.id]?.type) {
-                    this.data.chirp_tone = chirpToMqttState(this.securityPanel.data.chirps[this.device.id].type)
-                }
-                if (this.isOnline()) {
-                    this.publishChirpToneState()
-                }
-            })
+            this.subscriptions.push(
+                this.securityPanel.onData.subscribe(() => {
+                    if (this?.securityPanel?.data?.chirps?.[this.device.id]?.type) {
+                        this.data.chirp_tone = chirpToMqttState(this.securityPanel.data.chirps[this.device.id].type)
+                    }
+                    if (this.isOnline()) {
+                        this.publishChirpToneState()
+                    }
+                })
+            )
         }
     }
 
     updateDeviceState() {
-        const stateData = {
-            bypass_mode: this.data.bypass_mode
-        }
-        this.setSavedState(stateData)
+        this.setSavedState({ bypass_mode: this.data.bypass_mode })
     }
 
     publishState(data) {
@@ -133,25 +113,23 @@ export default class BinarySensor extends RingSocketDevice {
         }
     }
 
-    // Process messages from MQTT command topic
     processCommand(command, message) {
         switch (command) {
             case 'bypass_mode/command':
                 if (this.entity?.bypass_mode) {
                     this.setBypassMode(message)
                 }
-                break;
+                break
             case 'chirp_tone/command':
                 if (this.entity?.chirp_tone) {
                     this.setChirpTone(message)
                 }
-                break;
+                break
             default:
                 this.debug(`Received message to unknown command topic: ${command}`)
         }
     }
 
-    // Set Stream Select Option
     async setBypassMode(message) {
         const mode = message[0].toUpperCase() + message.slice(1)
         if (this.entity.bypass_mode.options.includes(mode)) {
@@ -166,15 +144,15 @@ export default class BinarySensor extends RingSocketDevice {
     }
 
     async setChirpTone(message) {
-        this.debug(`Recevied command to set chirp tone ${message}`)
-        let chirpTone = this.entity.chirp_tone.options.find(o => o.toLowerCase() === message.toLowerCase())
+        this.debug(`Received command to set chirp tone ${message}`)
+        let chirpTone = this.entity.chirp_tone.options.find((o) => o.toLowerCase() === message.toLowerCase())
         if (chirpTone) {
             chirpTone = chirpTone
                 .toLowerCase()
-                .replace(/\s+/g, "-")
+                .replace(/\s+/g, '-')
                 .replace('dinner-bell', 'cowbell')
                 .replace('disabled', 'none')
-            this.securityPanel.setInfo({ device: { v1: { chirps: { [this.deviceId]: { type: chirpTone }}}}})
+            this.securityPanel.setInfo({ device: { v1: { chirps: { [this.deviceId]: { type: chirpTone } } } } })
         } else {
             this.debug('Received command to set unknown chirp tone')
         }
