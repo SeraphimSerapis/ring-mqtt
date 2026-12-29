@@ -5,12 +5,12 @@ Durable state-machine reference for `ring-mqtt`. All references use symbol names
 ## 1. Inventory of Explicit and Implicit State Machines
 
 1. **M1: `MqttClient` and wire codec (`lib/mqtt-client/client.js`, `lib/mqtt-client/packet.js`, `lib/mqtt.js`)** [Modeled]: TCP/TLS connection lifecycle, MQTT 3.1.1 `CONNECT`/`CONNACK` handshake, keepalive ping/pong timers, QoS 1 `inFlight` and `pendingQueue` backpressure queues, `pendingSubscribes` packet ID tracking, reconnect backoff, `endAsync` shutdown, and `Mqtt.connected` status sync.
-2. **M2: `Location` WebSocket and device-discovery lifecycle (`lib/ring-client/location.js`, `lib/ring-client/ring-types.js`, `lib/observable.js`)** [Modeled]: Connection/reconnect state (`activeSocket`, `connectionPromise`, `reconnecting`, `reconnectAttempt`, `reconnectTimer`, `resolveReconnectWait`, `abortConnect`, `disconnected`, `onConnected`), hub asset tracking (`assets`, `receivedAssetDeviceLists`, `offlineAssets`, `trackedDevices`, `lastPublishedDeviceCount`, `onDevices`), and `sendMessage`/`setAlarmMode` command-ack flow.
-3. **M3: `RingRestClient` OAuth2, session, and HTTP retry lifecycle (`lib/ring-client/rest-client.js`)** [Modeled]: Rotating OAuth2 refresh token (`refreshToken`, `authConfig`, `hardwareIdPromise`, `_authPromise`, `onRefreshTokenUpdated`), session cache (`sessionPromise`, `onSession`), 2FA challenge flags (`using2fa`, `promptFor2fa`), bounded abortable retry/timeout registries (`timeouts`, `authRetryController`, `abortableDelay`), and `closed` terminal state.
-4. **M4: `RingMqtt`, `Mqtt`, and `HealthService` bridge orchestration (`lib/ring.js`, `lib/mqtt.js`, `lib/health.js`)** [Modeled]: Coupled bridge connectivity (`RingMqtt.ringApiConnected`, `RingMqtt.mqttConnected`, `Mqtt.connected`, `Location.isSubscribed`, `Location.isConnected`), serialized discovery (`discoveryPromise`, `locations`, `devices`), per-location `republishLoops`, Home Assistant birth handler, `tokenWatchInterval`, and `/healthz` health verdict.
+2. **M2: `Location` WebSocket and device-discovery lifecycle (`lib/ring-client/location.js`, `lib/ring-client/location-socket.js`, `lib/ring-client/ring-types.js`, `lib/observable.js`)** [Modeled]: Connection/reconnect state managed by `LocationSocket` (`activeSocket`, `connectionPromise`, `reconnecting`, `reconnectAttempt`, `reconnectTimer`, `resolveReconnectWait`, `abortConnect`, `disconnected`, `onConnected`), hub asset tracking (`assets`, `receivedAssetDeviceLists`, `offlineAssets`, `trackedDevices`, `lastPublishedDeviceCount`, `onDevices`), and `sendMessage`/`setAlarmMode` command-ack flow.
+3. **M3: `RingRestClient` OAuth2, session, and HTTP retry lifecycle (`lib/ring-client/rest-client.js`, `lib/ring-client/http.js`)** [Modeled]: Rotating OAuth2 refresh token (`refreshToken`, `authConfig`, `hardwareIdPromise`, `_authPromise`, `onRefreshTokenUpdated`), session cache (`sessionPromise`, `onSession`), 2FA challenge flags (`using2fa`, `promptFor2fa`), bounded abortable retry/timeout registries (`timeouts`, `authRetryController`, `abortableDelay`, `requestWithRetry`, `parseRetryAfterSeconds`), and `closed` terminal state.
+4. **M4: `RingMqtt`, `Mqtt`, and `HealthService` bridge orchestration (`lib/ring.js`, `lib/device-factory.js`, `lib/mqtt.js`, `lib/health.js`)** [Modeled]: Coupled bridge connectivity (`RingMqtt.ringApiConnected`, `RingMqtt.mqttConnected`, `Mqtt.connected`, `Location.isSubscribed`, `Location.isConnected`), serialized discovery (`discoveryPromise`, `locations`, `devices`, `createRingDevice`), per-location `republishLoops`, Home Assistant birth handler, `tokenWatchInterval`, and `/healthz` health verdict.
 5. **M5: `State`, `writeFileAtomic`, and `init-ring-mqtt.js` persistence (`lib/state.js`, `lib/atomic-write.js`, `lib/main.js`, `init-ring-mqtt.js`)** [Modeled]: In-memory vs. disk state (`State.valid`, `State.dirty`, `State.tokenDirty`, `State.writeTimer`, `State.flushPromise`, `State.lastFileIdentity`, `State.data`), serialized fsynced atomic temp-file writes, and external CLI 2FA token coordination.
-6. **M6: Alarm device discovery, availability, and peripheral lifecycles (`devices/base-ring-device.js`, `devices/base-socket-device.js`, `devices/base-station.js`, `devices/binary-sensor.js`, `devices/keypad.js`)** [Modeled]: Explicit `availabilityState` (`unpublished`, `online`, `offline`), per-entity `published` and topic attachment, `shutdown`, `attributeTimer`, `eventListeners`, `BaseStation.detectVolumeAccess` probe, `Keypad` 20s motion latch, and `BinarySensor` bypass/chirp deduplication.
-7. **M7: `SecurityPanel` alarm mode, countdown, and arm/disarm retry machine (`devices/security-panel.js`)** [Modeled]: `data.publishedState`, `data.attributes` (`targetState`, countdown timers, `lastArmed*`, `lastDisarmed*`, `alarmCleared*`), monotonic `lastEventTs`, async history and user-summary lookups, and the cancellable 5-attempt `setAlarmMode` retry loop (`commandSeq`, `cancelRetrySleep`).
+6. **M6: Alarm device discovery, availability, and peripheral lifecycles (`devices/base-ring-device.js`, `devices/ha-discovery.js`, `devices/base-socket-device.js`, `devices/base-station.js`, `devices/binary-sensor.js`, `devices/keypad.js`)** [Modeled]: Explicit `availabilityState` (`unpublished`, `online`, `offline`), per-entity `published` and topic attachment (`buildDiscoveryPayload`), `shutdown`, `attributeTimer`, `eventListeners`, `lastPublishedPayloads` idle deduplication, bounded `userInfoCache` (`32` entries / `1h` TTL), `BaseStation.detectVolumeAccess` probe, `Keypad` 20s motion latch, and `BinarySensor` bypass/chirp deduplication.
+7. **M7: `SecurityPanel` alarm mode, countdown, and arm/disarm retry machine (`devices/security-panel.js`, `devices/alarm-helpers.js`)** [Modeled]: `data.publishedState`, `data.attributes` (`targetState`, countdown timers, `lastArmed*`, `lastDisarmed*`, `alarmCleared*`), pure mode/timestamp/bypass helpers, monotonic `lastEventTs`, async history and cached user-summary lookups, and the cancellable 5-attempt `setAlarmMode` retry loop (`commandSeq`, `cancelRetrySleep`).
 8. **M8: `Main` and `ProcessHandlers` startup and shutdown lifecycle (`lib/main.js`, `lib/process-handlers.js`, `lib/health.js`)** [Modeled]: `Main.shuttingDown`, `ProcessHandlers.initialized`, `ProcessHandlers.shuttingDown`, startup DNS/Ring retry loops (`waitForNetwork`, `attemptRingConnection`), signal/exception hooks, bounded `HealthService.stop`, and ordered teardown.
 9. **G1: Reactive `Subject`, `BehaviorSubject`, `ReplaySubject`, `firstValueFrom` (`lib/observable.js`)** [Coverage gap]: In-memory `closed`, `listeners`, `value`/`buffer`, and `settled` state (completion, timeout, and abort-signal handling in `firstValueFrom` is exercised via M2).
 10. **G2: `RingApi` location cache and disconnect (`lib/ring-client/api.js`)** [Coverage gap]: `disconnected` and memoized `locationsPromise` (hub-location classification feeds M4).
@@ -41,7 +41,7 @@ Effective tuple: `(closing, socket, connected, hasConnectedOnce, reconnectAttemp
 **Transition table**
 | From state | Trigger | To state | Guard | Side effects |
 | :--- | :--- | :--- | :--- | :--- |
-| `INIT` | `constructor` -> `parseKeepalive` -> `openConnection` | `CONNECTING` | valid `keepalive` (`1..65535`), `!closing` | `clearTimers()`, resets `rxBuffer`, opens TCP/TLS `socket`, arms `connectTimer` (`connectTimeoutMs`). |
+| `INIT` | `constructor` -> `parseKeepalive` -> `openConnection` | `CONNECTING` | valid `keepalive` (`1..65535`), `!closing` | `clearTimers()`, resets `rxBuffer` to `EMPTY_BUFFER`, opens TCP/TLS `socket`, arms `connectTimer` (`connectTimeoutMs`). |
 | `CONNECTING` | `socket` `connect`/`secureConnect` | `WAIT_CONNACK` | `this.socket === socket && !closing` | Writes `encodeConnect(...)` (`clean: true`). |
 | `CONNECTING`/`WAIT_CONNACK` | `connectTimer` expires | `DISCONNECTED` | `this.socket === socket && !connected` | Emits `'error'`, calls `socket.destroy()`. |
 | `WAIT_CONNACK` | `handlePacket(CONNACK, rc=0)` | `CONNECTED` | `!closing && !connected` | Clears `connectTimer`, sets `connected=true`, `hasConnectedOnce=true`, `reconnectAttempt=0`, calls `startKeepalive()`, `resubscribeAll()`, `flushPending()`, emits `'connect'`. |
@@ -55,17 +55,17 @@ Effective tuple: `(closing, socket, connected, hasConnectedOnce, reconnectAttemp
 | `CONNECTED (AWAIT_PONG)` | `pongTimer` expires | `DISCONNECTED` | `connected && socket` | Clears `pongTimer`, emits `'error'`, calls `socket.destroy()`. |
 | `CONNECTED` | `publish` (QoS 1) | `CONNECTED` | `inFlight.size < MAX_IN_FLIGHT` vs. full | If slots free: allocates ID avoiding `inFlight` and `pendingSubscribes`, stores in `inFlight`, writes `PUBLISH`. If full: enqueues in `pendingQueue` without dropping `inFlight`. |
 | `DISCONNECTED`/`CONNECTING` | `publish` | same | `!closing` | Inserts/deduplicates by `topic` in `pendingQueue` (evicting oldest if `>= MAX_PENDING_QUEUE`). |
-| Any active socket | `handleData` decode/listener throws | `CLOSING_SOCKET` | `catch (err)` | Emits `'error'`, calls `socket.destroy()`. |
-| Any active socket | `socket` `close` | `RECONNECT_WAIT` or `CLOSED` | `this.socket === socket` | Sets `connected=false`, `socket=null`, `clearTimers()`, clears `pendingSubscribes`, moves `inFlight` into `pendingQueue`, clears `inFlight`, emits `'close'` if `wasConnected`; if `!closing`, calls `scheduleReconnect()`. |
+| Any active socket | `handleData` decode/listener throws | `CLOSING_SOCKET` | `catch (err)` | Resets `rxBuffer` to `EMPTY_BUFFER`, emits `'error'`, calls `socket.destroy()`. |
+| Any active socket | `socket` `close` | `RECONNECT_WAIT` or `CLOSED` | `this.socket === socket` | Sets `connected=false`, `socket=null`, `rxBuffer=EMPTY_BUFFER`, `clearTimers()`, clears `pendingSubscribes`, moves `inFlight` into `pendingQueue`, clears `inFlight`, emits `'close'` if `wasConnected`; if `!closing`, calls `scheduleReconnect()`. |
 | `RECONNECT_WAIT` | `reconnectTimer` expires | `CONNECTING` | `!closing` | Clears `reconnectTimer`, calls `openConnection()`. |
-| Any state | `endAsync` | `CLOSING` -> `CLOSED` | sets `closing=true` | `clearTimers()`, clears `pendingSubscribes`, detaches `this.socket=null`, `this.connected=false`, writes `DISCONNECT` if `wasConnected`, calls `socket.end()`, arms 1s `forceTimer` to `socket.destroy()`, resolves on `'close'` or `forceTimer`. |
+| Any state | `endAsync` | `CLOSING` -> `CLOSED` | sets `closing=true` | `clearTimers()`, clears `pendingSubscribes`, detaches `this.socket=null`, `this.connected=false`, `rxBuffer=EMPTY_BUFFER`, writes `DISCONNECT` if `wasConnected`, calls `socket.end()`, arms 1s `forceTimer` to `socket.destroy()`, resolves on `'close'` or `forceTimer`. |
 
 ---
 
-### M2: `Location` WebSocket and Device Discovery (`lib/ring-client/location.js`, `lib/ring-client/ring-types.js`, `lib/observable.js`)
+### M2: `Location` WebSocket and Device Discovery (`lib/ring-client/location.js`, `lib/ring-client/location-socket.js`, `lib/ring-client/ring-types.js`, `lib/observable.js`)
 
 **State space**
-Effective tuple: `(disconnected, reconnecting, reconnectAttempt, reconnectTimer, resolveReconnectWait, abortConnect, activeSocket, connectionPromise, onConnected, assets, receivedAssetDeviceLists, offlineAssets, trackedDevices, lastPublishedDeviceCount, onDevices, securityPanel, seq)`.
+Effective tuple: `LocationSocket` transport state (`disconnected, reconnecting, reconnectAttempt, reconnectTimer, resolveReconnectWait, abortConnect, activeSocket, connectionPromise, onConnected`, proxied on `Location`) plus `Location` hub/device state (`assets, receivedAssetDeviceLists, offlineAssets, trackedDevices, lastPublishedDeviceCount, onDevices, securityPanel, seq`).
 - Enforced locally: `Location.hasHubs` check in `getConnection` and `getDevices`; `activeSocket` ownership checks on `message`/`error`/`close`/`open` and `scheduleReconnect`; `this.disconnected` re-checks before/after ticket fetch, inside `'open'`, and inside reconnect wait; immediate `resolveReconnectWait`/`abortConnect` resolution and `CONNECTING` socket close in `disconnect()`; `isWebSocketSupportedAsset` type guard and reconnect fallback on empty `supportedAssets`; `WebSocket.OPEN` guard in `sendMessage()`; bounded timeout, `complete()`, and `AbortSignal` cleanup in `firstValueFrom`/`setAlarmMode()`.
 - Caller-assumed: WebSocket connect handshake timeout and silent blackhole detection (see Known Gap F10).
 
@@ -97,7 +97,7 @@ Effective tuple: `(disconnected, reconnecting, reconnectAttempt, reconnectTimer,
 
 ---
 
-### M3: `RingRestClient` OAuth2, Session, and Retry Lifecycle (`lib/ring-client/rest-client.js`)
+### M3: `RingRestClient` OAuth2, Session, and Retry Lifecycle (`lib/ring-client/rest-client.js`, `lib/ring-client/http.js`)
 
 **State space**
 Effective tuple: `(closed, refreshToken, authConfig, hardwareIdPromise, _authPromise, sessionPromise, timeouts, authRetryController, using2fa, promptFor2fa, onRefreshTokenUpdated, onSession)`.
@@ -128,7 +128,7 @@ Effective tuple: `(closed, refreshToken, authConfig, hardwareIdPromise, _authPro
 
 ---
 
-### M4: `RingMqtt`, `Mqtt`, and `HealthService` Bridge Orchestration (`lib/ring.js`, `lib/mqtt.js`, `lib/health.js`)
+### M4: `RingMqtt`, `Mqtt`, and `HealthService` Bridge Orchestration (`lib/ring.js`, `lib/device-factory.js`, `lib/mqtt.js`, `lib/health.js`)
 
 **State space**
 Effective tuple: `(RingMqtt.client, RingMqtt.ringApiConnected, RingMqtt.mqttConnected, RingMqtt.discoveryPromise, RingMqtt.locations, RingMqtt.devices, RingMqtt.refreshToken, RingMqtt.republishCount, RingMqtt.republishLoops, RingMqtt.shuttingDown, RingMqtt.tokenWatchInterval, Location.isSubscribed, Location.isConnected, Mqtt.client, Mqtt.connected, HealthService.server)`.
@@ -145,8 +145,8 @@ Effective tuple: `(RingMqtt.client, RingMqtt.ringApiConnected, RingMqtt.mqttConn
 **Transition table**
 | From state | Trigger | To state | Guard | Side effects |
 | :--- | :--- | :--- | :--- | :--- |
-| `BOOT` | `RingMqtt.init(state)` | `RING_CONNECTED` or `BOOT` | `!this.client` | Creates `new RingApi`, subscribes `onRefreshTokenUpdated` immediately, sleeps 2s, awaits `getProfile()`. On success: keeps sub, sets `ringApiConnected=true`, emits `ring_api_state: 'connected'`. On catch: unsubscribes, flushes state if token rotated, disconnects `client`, resets `client=null`, `ringApiConnected=false`. |
-| `RING_CONNECTED` | `ring_api_state: 'connected'` | `MQTT_CONNECTING` | `!Mqtt.client` | Sleeps 2s, calls `Mqtt.init()`, connects `MqttClient`, subscribes `hass_topic`, `hass/status`, `hassio/status`. |
+| `BOOT` | `RingMqtt.init(state)` | `RING_CONNECTED` or `BOOT` | `!this.client` | Creates `new RingApi`, subscribes `onRefreshTokenUpdated` immediately, awaits `getProfile()`. On success: keeps sub, sets `ringApiConnected=true`, emits `ring_api_state: 'connected'`. On catch: unsubscribes, flushes state if token rotated, disconnects `client`, resets `client=null`, `ringApiConnected=false`. |
+| `RING_CONNECTED` | `ring_api_state: 'connected'` | `MQTT_CONNECTING` | `!Mqtt.client` | Calls `Mqtt.init()`, connects `MqttClient`, subscribes `hass_topic`, `hass/status`, `hassio/status`. |
 | `MQTT_CONNECTING` | `MqttClient` `'connect'` | `DISCOVERING` | `!Mqtt.connected` | Sets `Mqtt.connected=true`, emits `mqtt_state: 'connected'`; `RingMqtt` sets `mqttConnected=true`, awaits serialized `initRingData()`, pushes each location after `getDevices()` succeeds, calls `publishLocations()` if still connected and not shutting down. |
 | `RUNNING` | `MqttClient` `'close'`/`'reconnect'`, or `'error'` when `!client.connected` | `MQTT_DISCONNECTED` | `!client.connected` on `'error'` | Sets `Mqtt.connected=false`, emits `mqtt_state: 'disconnected'`; `RingMqtt` sets `mqttConnected=false` (exits active `publishDevices` loops). |
 | `MQTT_DISCONNECTED` | `MqttClient` `'connect'` | `RUNNING` | `locations.length > 0` | Sets `Mqtt.connected=true`, `RingMqtt.mqttConnected=true`, calls `publishLocations()`. |
@@ -187,14 +187,14 @@ Effective tuple: `(State.valid, State.dirty, State.tokenDirty, State.writeTimer,
 
 ---
 
-### M6: Alarm Device Discovery, Availability, and Peripherals (`devices/base-ring-device.js`, `devices/base-socket-device.js`, `devices/base-station.js`, `devices/binary-sensor.js`, `devices/keypad.js`)
+### M6: Alarm Device Discovery, Availability, and Peripherals (`devices/base-ring-device.js`, `devices/ha-discovery.js`, `devices/base-socket-device.js`, `devices/base-station.js`, `devices/binary-sensor.js`, `devices/keypad.js`)
 
 **State space**
-Effective tuple per device: `(availabilityState ∈ {'unpublished','online','offline'}, shutdown, entity[k].{published, state_topic, command_topic, json_attributes_topic}, attributeTimer, subscriptions, eventListeners)`, plus subclass state:
+Effective tuple per device: `(availabilityState ∈ {'unpublished','online','offline'}, shutdown, entity[k].{published, state_topic, command_topic, json_attributes_topic}, attributeTimer, subscriptions, eventListeners, lastPublishedPayloads, userInfoCache)`, plus subclass state:
 - `BaseStation`: `(volumeDetectTimer, resolveVolumeDetectWait, entity.volume)`.
 - `BinarySensor`: `(data.bypass_mode, data.published_bypass_mode, data.chirp_tone, data.published_chirp_tone)`.
 - `Keypad`: `(data.motion.{state, publishedState, timeout})`.
-- Enforced locally: `availabilityState` check in `isOnline()`; `shutdown` and `isLocationConnected()` guards across every `await` in `RingSocketDevice.publish()` and `RingDevice.online()`/`publishDiscovery()`; `eventListeners` registration and `utils.event.off` cleanup in `RingDevice.stop()` plus `if (this.shutdown) return` command callback guard; `BaseStation` re-publishing discovery when `entity.volume` is added post-discovery, `entity.volume?.state_topic` guard in `publishState()`, and `origVolume` restore if `stop()` aborts mid-probe.
+- Enforced locally: `availabilityState` check in `isOnline()`; `shutdown` and `isLocationConnected()` guards across every `await` in `RingSocketDevice.publish()` and `RingDevice.online()`/`publishDiscovery()`; `eventListeners` registration and `utils.event.off` cleanup in `RingDevice.stop()` plus `if (this.shutdown) return` command callback guard; `mqttPublishIfChanged` deduplicates unchanged live (`!force`) ticks and 300s `attributeTimer` refreshes while forced `publish()` always emits full non-retained state and `offline()`/`stop()` clear `lastPublishedPayloads`; `userInfoCache` bounds `getUserInfo` at 32 entries / 1h TTL (caching valid objects only and clearing on `stop()`); `BaseStation` re-publishing discovery when `entity.volume` is added post-discovery, `entity.volume?.state_topic` guard in `publishState()`, and `origVolume` restore if `stop()` aborts mid-probe.
 
 **Invariants**
 - **M6-I1 (`documented`, `test/devices.test.js` & `README.md`)**: Every MQTT publish from a device targets a valid populated discovery topic (`state_topic` / `json_attributes_topic`), never `undefined`; `BaseStation` re-runs `publishDiscovery()` if `entity.volume` is added after initial discovery and guards `publishState()` on `entity.volume?.state_topic`. **Enforced (G7/F24).**
@@ -206,19 +206,19 @@ Effective tuple per device: `(availabilityState ∈ {'unpublished','online','off
 | From state | Trigger | To state | Guard | Side effects |
 | :--- | :--- | :--- | :--- | :--- |
 | `UNPUBLISHED` | `constructor` | `UNPUBLISHED` | *(none)* | Initializes `entity`, `eventListeners`, subscribes `device.onData`, starts `attributeTimer`; `BaseStation` starts unawaited `detectVolumeAccess()`. |
-| `UNPUBLISHED`/`OFFLINE`/`ONLINE` | `publish(true)` | `ONLINE` (or abort) | `locationConnected && !shutdown && isLocationConnected()` before and after each `await` | Awaits `publishDiscovery()`, sleeps 2s, awaits `online()` (publishes `'online'`, sleeps 2s), checks `!shutdown && isOnline() && isLocationConnected()`, calls `publishState()`. |
-| `ONLINE` | `device.onData` update | `ONLINE` | `isOnline()` | Calls `publishState(data)` -> publishes entity state topics and attributes. |
-| `ONLINE` | `attributeTimer` fires (300s) | `ONLINE` | `!shutdown && availabilityState === 'online'` | Calls `publishAttributes()`, reschedules `attributeTimer`. |
+| `UNPUBLISHED`/`OFFLINE`/`ONLINE` | `publish(true)` | `ONLINE` (or abort) | `locationConnected && !shutdown && isLocationConnected()` before and after each `await` | Awaits `publishDiscovery()`, sleeps 2s (for HA subscribe timing & BaseStation probe), awaits `online()` (publishes `'online'`), checks `!shutdown && isOnline() && isLocationConnected()`, calls forced `publishState()`. |
+| `ONLINE` | `device.onData` update | `ONLINE` | `isOnline()` | Calls `publishState(data)` -> publishes changed entity state topics and attributes via `mqttPublishIfChanged`. |
+| `ONLINE` | `attributeTimer` fires (300s) | `ONLINE` | `!shutdown && availabilityState === 'online'` | Calls `publishAttributes(false)` (skipping unchanged payloads), reschedules `attributeTimer`. |
 | `ONLINE`/`UNPUBLISHED` | `BaseStation.detectVolumeAccess()` succeeds | same (with `entity.volume` discovered) | `!shutdown && device.data.volume === testVolume` | Restores `origVolume`, adds `this.entity.volume`, and if `entity.info?.published`, awaits `publishDiscovery()` to populate `volume.state_topic` and `command_topic`. |
 | `ONLINE`/`UNPUBLISHED` | `BaseStation.detectVolumeAccess()` aborted by `stop()` | `STOPPED` | `shutdown === true && volumeChanged` | Best-effort restores `origVolume` (`setVolume(origVolume).catch(() => {})`) and exits. |
-| `ONLINE` | `offline()` | `OFFLINE` | *(none)* | Sets `availabilityState='offline'`, publishes `'offline'` to `availabilityTopic`. |
+| `ONLINE` | `offline()` | `OFFLINE` | *(none)* | Sets `availabilityState='offline'`, clears `lastPublishedPayloads`, publishes `'offline'` to `availabilityTopic`. |
 | `ONLINE` | `Keypad` `keypad.motion` impulse | `MOTION_ON` -> `MOTION_OFF` (20s) | `isOnline()` | Publishes `'ON'`, arms 20s timeout to publish `'OFF'`. |
-| Any state | `stop()` | `STOPPED` | *(none)* | Sets `shutdown=true`, clears timers, unsubscribes `this.subscriptions`, detaches all `this.eventListeners` from `utils.event`. |
+| Any state | `stop()` | `STOPPED` | *(none)* | Sets `shutdown=true`, clears timers, unsubscribes `this.subscriptions`, detaches all `this.eventListeners` from `utils.event`, clears `lastPublishedPayloads` and `userInfoCache`. |
 | `STOPPED` | Inbound MQTT command on `utils.event` | `STOPPED` | listener detached & `if (this.shutdown) return` | Ignored; `processCommand()` never executes. |
 
 ---
 
-### M7: `SecurityPanel` Alarm Mode, Countdown, and Retry Machine (`devices/security-panel.js`)
+### M7: `SecurityPanel` Alarm Mode, Countdown, and Retry Machine (`devices/security-panel.js`, `devices/alarm-helpers.js`)
 
 **State space**
 Effective tuple: `(data.publishedState, data.attributes { alarmClearedBy, alarmClearedTime, entrySecondsLeft, exitSecondsLeft, lastArmedBy, lastArmedTime, lastDisarmedBy, lastDisarmedTime, targetState }, lastEventTs, commandSeq, cancelRetrySleep, bypassCapableDevices, shutdown, availabilityState)`.
@@ -290,7 +290,7 @@ The following four reachable edge cases require product/contract decisions rathe
 ## 4. Unmodeled Coverage Gaps
 
 - **G1 (`lib/observable.js`)**: `Subject`, `BehaviorSubject`, `ReplaySubject`, `firstValueFrom` (completion, timeout, and abort-signal semantics audited via M2).
-- **G2 (`lib/ring-client/api.js`)**: `RingApi` (`disconnected`, `locationsPromise`). `fetchAndBuildLocations` clears `locationsPromise` on rejection and checks `this.disconnected` after each `await`; hub classification feeds M4.
+- **G2 (`lib/ring-client/api.js`)**: `RingApi` (`disconnected`, `locationsPromise`). `fetchAndBuildLocations` fetches `fetchRawLocations()` and `fetchRingDevices()` in parallel via `Promise.all`, clears `locationsPromise` on rejection, and checks `this.disconnected`; hub classification feeds M4.
 - **G3 (`lib/ring-client/ring-device.js`, `lib/ring-client/subscribed.js`)**: `RingDevice` data wrapper (`onData` completed on `disconnect()`) and `Subscribed` list.
 - **G4 (`lib/ring-client/util.js`)**: Module-global `timeouts` `Set` in `delay()`/`clearTimeouts()` (no longer used by `RingRestClient` retries).
 - **G5 (`lib/config.js`)**: One-shot startup config loader (`loaded`, `data`), immutable after `Main.start()`.

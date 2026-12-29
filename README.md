@@ -2,7 +2,15 @@
 
 Minimal, hardened fork of [tsightler/ring-mqtt](https://github.com/tsightler/ring-mqtt) stripped down exclusively to the Ring Alarm security system for Home Assistant MQTT discovery.
 
-Cameras, chimes, intercoms, go2rtc, RTSP/WebRTC streaming, `s6-overlay`, `bashio`, the embedded Aedes IPC broker, and the Express 2FA web UI have all been removed. The Ring API client in `lib/ring-client/` is a trimmed MIT-licensed alarm subset derived from `ring-client-api` using Node 24 native `fetch`, `WebSocket`, and `node:crypto`.
+Cameras, chimes, intercoms, go2rtc, RTSP/WebRTC streaming, `s6-overlay`, `bashio`, the embedded Aedes IPC broker, and the Express 2FA web UI have all been removed. Runtime production dependencies are **zero** (no `node_modules` installed in the container image): the app uses Node 24 native `fetch`, `WebSocket`, `node:net`, `node:tls`, and `node:crypto`, paired with a minimal zero-dependency OASIS MQTT 3.1.1 client (`lib/mqtt-client/`), reactive observables (`lib/observable.js`), debug logger (`lib/debug.js`), and a trimmed MIT-licensed alarm subset of `ring-client-api` (`lib/ring-client/`).
+
+## Architecture
+
+* `lib/mqtt-client/`: zero-dependency OASIS MQTT 3.1.1 wire codec (`packet.js`) and TCP/TLS client (`client.js`) with QoS 1 backpressure, keepalive timers, reconnect backoff, and `EMPTY_BUFFER` rx slab release.
+* `lib/ring-client/`: alarm-only Ring API (`api.js`), OAuth2/session manager (`rest-client.js`), retryable HTTP transport (`http.js`), location device tracker (`location.js`), and WebSocket lifecycle manager (`location-socket.js`).
+* `lib/ring.js` & `lib/device-factory.js`: bridge orchestration, per-location republish loops, and alarm device construction.
+* `devices/`: device classes (`base-ring-device.js`, `base-socket-device.js`, `security-panel.js`, `base-station.js`, `keypad.js`, `binary-sensor.js`, `range-extender.js`), HA discovery builder (`ha-discovery.js`), and alarm state helpers (`alarm-helpers.js`). Unchanged live ticks and 5-minute attribute refreshes are deduplicated per device while forced discovery/republish cycles always emit full state.
+* `docs/state-machines.md`: durable state-machine, invariant, and known-gap reference for the runtime.
 
 ## Supported Devices
 
@@ -38,7 +46,7 @@ Configuration is environment-first. An optional `/data/config.json` is still sup
 
 ## Container Hardening & Healthcheck
 
-* Base image: `alpine:3.23` with `nodejs` (Node 24 LTS) only, no `npm`, `yarn`, `git`, `curl`, `bash`, or `s6`.
+* Base image: single-stage `alpine:3.23` with `nodejs` (Node 24 LTS) only, zero runtime `node_modules`, and no `npm`, `yarn`, `git`, `curl`, `bash`, or `s6`.
 * Runs non-root (`USER 1000:1000`, compatible with arbitrary `--user UID:GID` such as `1001:1001`), `--read-only`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true` with only `/data` mounted writable.
 * Loopback healthcheck: `node /app/ring-mqtt/healthcheck.js` queries `http://127.0.0.1:8080/healthz`, returning `200` only while MQTT, the Ring API, and all hub WebSocket connections are online.
 
