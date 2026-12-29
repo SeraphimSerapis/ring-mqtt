@@ -26,14 +26,6 @@ export default class RingDevice {
         this.deviceTopic = `${utils.config().ring_topic}/${this.locationId}/${category}/${this.deviceId}`
         this.availabilityTopic = `${this.deviceTopic}/status`
 
-        if (deviceInfo.hasOwnProperty('parentDevice')) {
-            this.parentDevice = deviceInfo.parentDevice
-        }
-
-        if (deviceInfo.hasOwnProperty('childDevices')) {
-            this.childDevices = deviceInfo.childDevices
-        }
-
         if (primaryAttribute !== 'disable') {
             this.initAttributeEntities(primaryAttribute)
             this.schedulePublishAttributes()
