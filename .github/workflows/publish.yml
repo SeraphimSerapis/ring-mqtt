@@ -22,7 +22,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint and unit tests
+        run: npm run lint && npm test
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
   publish:
+    needs: [test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -54,7 +79,7 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest
 
-      - name: Build locally for security gate
+      - name: Build single candidate image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -62,32 +87,40 @@ jobs:
           pull: true
           load: true
           platforms: linux/amd64
-          tags: ring-mqtt:publish-gate
-          no-cache: ${{ github.event_name == 'schedule' }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Trivy gate before push
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image \
-            --exit-code 1 \
-            --severity CRITICAL,HIGH \
-            --ignore-unfixed \
-            ring-mqtt:publish-gate
-
-      - name: Build and push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ./Dockerfile
-          pull: false
-          push: true
-          platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             BUILD_VERSION=${{ steps.meta.outputs.version }}
             BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke test hardened runtime
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          IMAGE_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
+          docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+            --user 1001:1001 --entrypoint node "$IMAGE_TAG" \
+            -e "import('./lib/config.js').then(() => import('./lib/mqtt.js')).then(() => import('./lib/ring.js')).then(() => import('./lib/health.js')).then(() => console.log('ok'))"
+
+      - name: Trivy gate before push
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          IMAGE_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image \
+            --exit-code 1 \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            "$IMAGE_TAG"
+
+      - name: Push scanned tags
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && docker push "$tag"
+          done <<< "$TAGS"

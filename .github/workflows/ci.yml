@@ -68,7 +68,7 @@ jobs:
       - name: Smoke test hardened runtime
         run: |
           docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
-            --entrypoint node ring-mqtt:ci-scan \
+            --user 1001:1001 --entrypoint node ring-mqtt:ci-scan \
             -e "import('./lib/config.js').then(() => import('./lib/mqtt.js')).then(() => import('./lib/ring.js')).then(() => import('./lib/health.js')).then(() => console.log('ok'))"
 
       - name: Trivy vulnerability scan
