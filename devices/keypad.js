@@ -100,9 +100,10 @@ export default class Keypad extends RingSocketDevice {
     }
 
     setVolumeLevel(message) {
-        const volume = Number(message)
+        const trimmed = typeof message === 'string' ? message.trim() : String(message ?? '').trim()
+        const volume = trimmed === '' ? Number.NaN : Number(trimmed)
         this.debug(`Received set volume level to ${message}%`)
-        if (isNaN(volume)) {
+        if (!Number.isFinite(volume)) {
             this.debug('Volume command received but value is not a number')
         } else if (!(volume >= 0 && volume <= 100)) {
             this.debug('Volume command received but out of range (0-100)')
@@ -113,7 +114,7 @@ export default class Keypad extends RingSocketDevice {
 
     setChirpsState(message) {
         this.debug(`Received set chirps state ${message}`)
-        const command = message.toLowerCase()
+        const command = typeof message === 'string' ? message.trim().toLowerCase() : ''
         switch (command) {
             case 'on':
             case 'off':

@@ -155,8 +155,10 @@ export default class SecurityPanel extends RingSocketDevice {
         }
 
         this.data.attributes[`${attrPrefix}By`] = initiatingUser
-        this.data.attributes[`${attrPrefix}Time`] = message?.context?.eventOccurredTsMs
-            ? new Date(message.context.eventOccurredTsMs).toISOString()
+        const eventTs = message?.context?.eventOccurredTsMs
+        const validDate = typeof eventTs === 'number' && Number.isFinite(eventTs) ? new Date(eventTs) : null
+        this.data.attributes[`${attrPrefix}Time`] = validDate && !Number.isNaN(validDate.getTime())
+            ? validDate.toISOString()
             : new Date().toISOString()
     }
 

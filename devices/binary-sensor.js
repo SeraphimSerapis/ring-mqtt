@@ -2,10 +2,13 @@ import { RingDeviceType } from '../lib/ring-client/index.js'
 import RingSocketDevice from './base-socket-device.js'
 
 function chirpToMqttState(chirp) {
+    if (typeof chirp !== 'string' || !chirp) {
+        return 'Disabled'
+    }
     return chirp
         .replace('cowbell', 'dinner-bell')
         .replace('none', 'disabled')
-        .replace('-', ' ')
+        .replaceAll('-', ' ')
         .replace(/(^\w{1})|(\s+\w{1})/g, (letter) => letter.toUpperCase())
 }
 
@@ -131,7 +134,12 @@ export default class BinarySensor extends RingSocketDevice {
     }
 
     async setBypassMode(message) {
-        const mode = message[0].toUpperCase() + message.slice(1)
+        const trimmed = typeof message === 'string' ? message.trim() : ''
+        if (!trimmed) {
+            this.debug(`Received invalid bypass mode for this sensor: ${message}`)
+            return
+        }
+        const mode = trimmed[0].toUpperCase() + trimmed.slice(1).toLowerCase()
         if (this.entity.bypass_mode.options.includes(mode)) {
             this.debug(`Received set bypass mode to ${message}`)
             this.data.bypass_mode = mode
@@ -144,8 +152,13 @@ export default class BinarySensor extends RingSocketDevice {
     }
 
     async setChirpTone(message) {
-        this.debug(`Received command to set chirp tone ${message}`)
-        let chirpTone = this.entity.chirp_tone.options.find((o) => o.toLowerCase() === message.toLowerCase())
+        const trimmed = typeof message === 'string' ? message.trim() : ''
+        if (!trimmed) {
+            this.debug('Received command to set unknown chirp tone')
+            return
+        }
+        this.debug(`Received command to set chirp tone ${trimmed}`)
+        let chirpTone = this.entity.chirp_tone.options.find((o) => o.toLowerCase() === trimmed.toLowerCase())
         if (chirpTone) {
             chirpTone = chirpTone
                 .toLowerCase()
