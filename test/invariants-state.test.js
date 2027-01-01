@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -247,6 +247,83 @@ describe('G5 invariants: serialized durable state persistence & external 2FA coo
             state.setDeviceSavedState('d1', { bypass_mode: 'Never' })
             assert.deepEqual(state.getDeviceSavedState('d1'), { bypass_mode: 'Never' })
         } finally {
+            restoreState(snap)
+            await rm(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('N7: retains dirty rotated token across loadStateData and Main.attemptRingConnection retries until disk recovers', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'ring-mqtt-n7-'))
+        const snap = snapshotState()
+        const prevSleep = utils.sleep
+        const prevRingInit = ring.init
+        const prevMainShuttingDown = main.shuttingDown
+
+        try {
+            const stateFile = join(dir, 'ring-state.json')
+            config.envRingToken = ''
+            await writeFile(stateFile, JSON.stringify({
+                ring_token: 'old-token',
+                systemId: 'sys-n7',
+                devices: {},
+            }))
+            state.valid = false
+            await state.init(stateFile)
+            assert.equal(state.data.ring_token, 'old-token')
+
+            // Make parent directory read-only so readFile succeeds (stale 'old-token') while writeFileAtomic fails
+            await chmod(dir, 0o500)
+
+            state.updateToken('rotated-token')
+            await state.flushStateFile()
+            assert.equal(state.dirty, true)
+            assert.equal(state.tokenDirty, true)
+            assert.equal(state.data.ring_token, 'rotated-token')
+
+            // Direct loadStateData() while dirty must NOT clobber the unflushed rotated token with stale disk data
+            await state.loadStateData()
+            assert.equal(state.data.ring_token, 'rotated-token', 'loadStateData must not overwrite dirty rotated token')
+
+            // Main.attemptRingConnection() retry path: retry 1 while disk still unwritable, retry 2 after disk recovers
+            const seenTokens = []
+            let sleepCount = 0
+            utils.sleep = async () => {
+                sleepCount++
+                if (sleepCount === 2) {
+                    await chmod(dir, 0o700)
+                }
+            }
+            ring.init = async (s) => {
+                seenTokens.push(s.data.ring_token)
+                return seenTokens.length >= 3 ? { ok: true } : null
+            }
+            main.shuttingDown = false
+
+            await main.attemptRingConnection()
+            assert.deepEqual(
+                seenTokens,
+                ['rotated-token', 'rotated-token', 'rotated-token'],
+                'attemptRingConnection must preserve dirty rotated token across retries'
+            )
+            assert.equal(state.dirty, false)
+            assert.equal(state.tokenDirty, false)
+
+            const persisted = JSON.parse(await readFile(stateFile, 'utf8'))
+            assert.equal(persisted.ring_token, 'rotated-token', 'rotated token must flush to disk once writes recover')
+
+            // External 2FA reload still works when state is clean (!dirty && !tokenDirty)
+            await writeFileAtomic(stateFile, JSON.stringify({
+                ring_token: 'external-2fa-token',
+                systemId: 'sys-n7',
+                devices: {},
+            }), { mode: 0o600 })
+            await state.loadStateData()
+            assert.equal(state.data.ring_token, 'external-2fa-token', 'clean state must still reload external 2FA token')
+        } finally {
+            await chmod(dir, 0o700).catch(() => {})
+            utils.sleep = prevSleep
+            ring.init = prevRingInit
+            main.shuttingDown = prevMainShuttingDown
             restoreState(snap)
             await rm(dir, { recursive: true, force: true })
         }
