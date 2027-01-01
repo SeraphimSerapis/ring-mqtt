@@ -383,4 +383,99 @@ describe('G2 invariants: Location WebSocket ownership, disconnect & command safe
             FakeWebSocket.instances = []
         }
     })
+
+    it('F10: times out stalled WebSocket handshakes and reconnects blackholed sockets on liveness probe timeout', async () => {
+        await withFakeWebSocket(async () => {
+            // 10a: stalled handshake triggers connectTimeoutMs -> closes hung socket and schedules reconnect
+            const locTimeout = new Location(
+                { location_id: 'loc-f10a', name: 'HungHandshake' },
+                { hasHubs: true, hasAlarmBaseStation: true, connectTimeoutMs: 25, livenessIntervalMs: 0 },
+                {
+                    request: async () => ({
+                        assets: [{ uuid: 'hub-1', kind: 'base_station_v1' }],
+                        ticket: 'tok',
+                        host: 'ws.ring.test',
+                    }),
+                }
+            )
+            try {
+                const connP = locTimeout.getConnection()
+                await new Promise((r) => setImmediate(r))
+                const hungSock = FakeWebSocket.instances[0]
+                assert.ok(hungSock)
+                assert.equal(hungSock.closed, false)
+
+                // Wait past connectTimeoutMs without emitting open
+                await new Promise((r) => setTimeout(r, 45))
+                assert.equal(hungSock.closed, true, 'stalled CONNECTING socket must be closed on connectTimeoutMs')
+                assert.equal(locTimeout.reconnecting, true, 'must enter RECONNECT_WAIT after connect timeout')
+                assert.equal(locTimeout.reconnectAttempt, 1)
+
+                // Advance reconnect wait immediately and verify socket #2 connects cleanly
+                clearTimeout(locTimeout.reconnectTimer)
+                locTimeout.socketManager.reconnectTimer = null
+                const resolveWait = locTimeout.socketManager.resolveReconnectWait
+                locTimeout.socketManager.resolveReconnectWait = null
+                resolveWait()
+                await new Promise((r) => setImmediate(r))
+                await new Promise((r) => setImmediate(r))
+
+                const goodSock = FakeWebSocket.instances[1]
+                assert.ok(goodSock)
+                goodSock.emitOpen()
+                const resolved = await connP
+                assert.equal(resolved, goodSock)
+                assert.equal(locTimeout.onConnected.getValue(), true)
+            } finally {
+                locTimeout.disconnect()
+            }
+
+            // 10b: open socket probes after idle window; reply keeps socket alive, silence triggers reconnect
+            FakeWebSocket.instances = []
+            const locBlackhole = new Location(
+                { location_id: 'loc-f10b', name: 'Blackhole' },
+                {
+                    hasHubs: true,
+                    hasAlarmBaseStation: true,
+                    connectTimeoutMs: 500,
+                    livenessIntervalMs: 30,
+                    livenessTimeoutMs: 30,
+                },
+                {
+                    request: async () => ({
+                        assets: [{ uuid: 'hub-1', kind: 'base_station_v1' }],
+                        ticket: 'tok',
+                        host: 'ws.ring.test',
+                    }),
+                }
+            )
+            try {
+                const connP = locBlackhole.getConnection()
+                await new Promise((r) => setImmediate(r))
+                const sock = FakeWebSocket.instances[0]
+                sock.emitOpen()
+                await connP
+                const initialSent = sock.sent.length
+                assert.equal(locBlackhole.onConnected.getValue(), true)
+
+                // Wait for first liveness probe and reply with a valid server message -> stays connected
+                await new Promise((r) => setTimeout(r, 40))
+                assert.ok(sock.sent.length > initialSent, 'liveness monitor must send DeviceInfoDocGetList probe after idle window')
+                sock.emitMessage({ channel: 'DataUpdate', msg: { msg: 'SessionInfo', body: [] } })
+                await new Promise((r) => setTimeout(r, 20))
+                assert.equal(locBlackhole.onConnected.getValue(), true, 'server reply must cancel liveness timeout')
+                assert.equal(locBlackhole.reconnecting, false)
+
+                // Now blackhole the socket (no server reply) -> must detect timeout and reconnect
+                await new Promise((r) => setTimeout(r, 85))
+                assert.equal(sock.closed, true, 'blackholed socket must be closed after liveness probe timeout')
+                assert.equal(locBlackhole.onConnected.getValue(), false)
+                assert.equal(locBlackhole.reconnecting, true)
+            } finally {
+                locBlackhole.disconnect()
+                assert.equal(locBlackhole.socketManager.livenessTimer, null)
+                assert.equal(locBlackhole.socketManager.livenessProbeTimer, null)
+            }
+        })
+    })
 })
