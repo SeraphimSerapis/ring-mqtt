@@ -2,7 +2,7 @@
 
 Minimal, hardened fork of [tsightler/ring-mqtt](https://github.com/tsightler/ring-mqtt) stripped down exclusively to the Ring Alarm security system for Home Assistant MQTT discovery.
 
-Cameras, chimes, intercoms, go2rtc, RTSP/WebRTC streaming, `s6-overlay`, `bashio`, the embedded Aedes IPC broker, and the Express 2FA web UI have all been removed. Runtime production dependencies are **zero** (no `node_modules` installed in the container image): the app uses Node 24 native `fetch`, `WebSocket`, `node:net`, `node:tls`, and `node:crypto`, paired with a minimal zero-dependency OASIS MQTT 3.1.1 client (`lib/mqtt-client/`), reactive observables (`lib/observable.js`), debug logger (`lib/debug.js`), and a trimmed MIT-licensed alarm subset of `ring-client-api` (`lib/ring-client/`).
+Cameras, chimes, intercoms, go2rtc, RTSP/WebRTC streaming, `s6-overlay`, `bashio`, the embedded Aedes IPC broker, and the Express 2FA web UI have all been removed. Runtime production dependencies are **zero** (no `node_modules` installed in the container image): the app uses Node 26 native `fetch`, `WebSocket`, `node:net`, `node:tls`, and `node:crypto`, paired with a minimal zero-dependency OASIS MQTT 3.1.1 client (`lib/mqtt-client/`), reactive observables (`lib/observable.js`), debug logger (`lib/debug.js`), and a trimmed MIT-licensed alarm subset of `ring-client-api` (`lib/ring-client/`).
 
 ## Architecture
 
@@ -46,7 +46,7 @@ Configuration is environment-first. An optional `/data/config.json` is still sup
 
 ## Container Hardening & Healthcheck
 
-* Base image: single-stage `alpine:3.24` with `nodejs` (Node 24 LTS) only, zero runtime `node_modules`, and no `npm`, `yarn`, `git`, `curl`, `bash`, or `s6`.
+* Base image: single-stage `alpine:3.25` with `nodejs` (Node 26 LTS) only, zero runtime `node_modules`, and no `npm`, `yarn`, `git`, `curl`, `bash`, or `s6`.
 * Runs non-root (`USER 1000:1000`, compatible with arbitrary `--user UID:GID` such as `1001:1001`), `--read-only`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true` with only `/data` mounted writable.
 * Loopback healthcheck: `node /app/ring-mqtt/healthcheck.js` queries `http://127.0.0.1:8080/healthz`, returning `200` only while MQTT, the Ring API, and all hub WebSocket connections are online.
 
