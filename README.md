@@ -46,7 +46,7 @@ Configuration is environment-first. An optional `/data/config.json` is still sup
 
 ## Container Hardening & Healthcheck
 
-* Base image: single-stage `alpine:3.23` with `nodejs` (Node 24 LTS) only, zero runtime `node_modules`, and no `npm`, `yarn`, `git`, `curl`, `bash`, or `s6`.
+* Base image: single-stage `alpine:3.24` with `nodejs` (Node 24 LTS) only, zero runtime `node_modules`, and no `npm`, `yarn`, `git`, `curl`, `bash`, or `s6`.
 * Runs non-root (`USER 1000:1000`, compatible with arbitrary `--user UID:GID` such as `1001:1001`), `--read-only`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true` with only `/data` mounted writable.
 * Loopback healthcheck: `node /app/ring-mqtt/healthcheck.js` queries `http://127.0.0.1:8080/healthz`, returning `200` only while MQTT, the Ring API, and all hub WebSocket connections are online.
 
