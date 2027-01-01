@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import BaseStation from '../devices/base-station.js'
 import BinarySensor from '../devices/binary-sensor.js'
 import Keypad from '../devices/keypad.js'
@@ -591,6 +596,50 @@ describe('G7 invariants: device lifecycle, BaseStation volume probe & shutdown o
             config.data = prevConfig
             state.data = prevStateData
             state.saveStateFile = prevSave
+        }
+    })
+
+    it('N5: exits with non-zero code when Main.start() fails fatally (e.g. health port EADDRINUSE)', async () => {
+        const blocker = net.createServer()
+        await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+        const { port } = blocker.address()
+        const dir = await mkdtemp(join(tmpdir(), 'ring-mqtt-n5-'))
+        const entryPath = fileURLToPath(new URL('../ring-mqtt.js', import.meta.url))
+
+        try {
+            const result = await new Promise((resolve, reject) => {
+                const child = spawn(process.execPath, [entryPath], {
+                    env: {
+                        ...process.env,
+                        MQTTHOST: '127.0.0.1',
+                        RINGTOKEN: 'test-token',
+                        HEALTH_PORT: String(port),
+                        RING_DATA_DIR: dir,
+                    },
+                    stdio: ['ignore', 'pipe', 'pipe'],
+                })
+                let stderr = ''
+                child.stderr.on('data', (chunk) => { stderr += chunk.toString() })
+                const timer = setTimeout(() => {
+                    child.kill('SIGKILL')
+                    reject(new Error('ring-mqtt.js child timed out on startup failure'))
+                }, 5000)
+                child.once('error', (err) => {
+                    clearTimeout(timer)
+                    reject(err)
+                })
+                child.once('exit', (code, signal) => {
+                    clearTimeout(timer)
+                    resolve({ code, signal, stderr })
+                })
+            })
+
+            assert.equal(result.signal, null)
+            assert.equal(result.code, 1, `Expected exit code 1 on fatal startup EADDRINUSE, got ${result.code}`)
+            assert.match(result.stderr, /Fatal startup error/i)
+        } finally {
+            await new Promise((resolve) => blocker.close(resolve))
+            await rm(dir, { recursive: true, force: true })
         }
     })
 })
