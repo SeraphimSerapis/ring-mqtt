@@ -456,4 +456,121 @@ describe('G1 invariants: MQTT client protocol, shutdown & status sync', () => {
             await broker.close()
         }
     })
+
+    it('F5: supports clean=false DUP=1 persistent session redelivery and routes Mqtt.init() errors through fatal_error', async () => {
+        // 5a: clean=false with sessionPresent=true resends inFlight with original packetId and DUP=1;
+        //     sessionPresent=false falls back to requeuing with fresh packetId and DUP=0
+        let connectionCount = 0
+        let currentSock = null
+        const seenPublishes = []
+        const seenConnectFlags = []
+        const broker = await startMockBroker((sock, pkt) => {
+            if (pkt.type === PacketType.CONNECT) {
+                connectionCount++
+                currentSock = sock
+                // CONNECT variable header byte 7 is connectFlags (bit 1 = cleanSession)
+                seenConnectFlags.push(pkt.body[7])
+                // Conn #1: sessionPresent=0; Conn #2: sessionPresent=1; Conn #3: sessionPresent=0 (broker dropped session)
+                const sp = connectionCount === 2 ? 0x01 : 0x00
+                sock.write(Buffer.from([0x20, 0x02, sp, 0x00]))
+            } else if (pkt.type === PacketType.PUBLISH) {
+                const dup = (pkt.first & 0x08) !== 0
+                const qos = (pkt.first >> 1) & 3
+                const tLen = pkt.body.readUInt16BE(0)
+                const topic = pkt.body.subarray(2, 2 + tLen).toString('utf8')
+                const packetId = qos > 0 ? pkt.body.readUInt16BE(2 + tLen) : null
+                const payload = pkt.body.subarray(2 + tLen + (qos > 0 ? 2 : 0)).toString('utf8')
+                seenPublishes.push({ conn: connectionCount, topic, payload, dup, packetId })
+                if (connectionCount === 3 && qos === 1 && packetId !== null) {
+                    sock.write(encodePuback(packetId))
+                }
+            }
+        })
+
+        const client = connect(`mqtt://127.0.0.1:${broker.port}`, {
+            clientId: 'ring-mqtt-persistent-f5',
+            clean: false,
+            keepalive: 60,
+        })
+        client.on('error', () => {})
+        try {
+            await new Promise((resolve, reject) => {
+                client.once('connect', resolve)
+                client.once('error', reject)
+            })
+            assert.equal((seenConnectFlags[0] & 0x02) === 0, true, 'CONNECT must clear cleanSession flag when clean=false')
+
+            client.publish('ring/f5/alarm', 'armed_home', { qos: 1 })
+            await new Promise((resolve) => {
+                const check = () => (seenPublishes.length >= 1 ? resolve() : setImmediate(check))
+                check()
+            })
+            const firstPub = seenPublishes[0]
+            assert.equal(firstPub.dup, false)
+            assert.equal(firstPub.packetId, 1)
+
+            // Drop socket without PUBACK -> clean=false must preserve inFlight across close
+            const closed1 = new Promise((resolve) => client.once('close', resolve))
+            currentSock.destroy()
+            await closed1
+            assert.equal(client.inFlight.size, 1)
+            assert.equal(client.inFlight.has(1), true)
+
+            // Reconnect #2 with sessionPresent=1 -> must resend original packetId=1 with DUP=1
+            const reconnected2 = new Promise((resolve, reject) => {
+                client.once('connect', resolve)
+                client.once('error', reject)
+            })
+            client.clearTimers()
+            client.openConnection()
+            await reconnected2
+            await new Promise((resolve) => {
+                const check = () => (seenPublishes.length >= 2 ? resolve() : setImmediate(check))
+                check()
+            })
+            assert.equal(seenPublishes[1].conn, 2)
+            assert.equal(seenPublishes[1].packetId, 1, 'persistent session must keep original packetId')
+            assert.equal(seenPublishes[1].dup, true, 'persistent session resend must set DUP=1')
+
+            // Drop socket again; reconnect #3 with sessionPresent=0 -> must requeue and resend with fresh packetId and DUP=0
+            const closed2 = new Promise((resolve) => client.once('close', resolve))
+            currentSock.destroy()
+            await closed2
+
+            const reconnected3 = new Promise((resolve, reject) => {
+                client.once('connect', resolve)
+                client.once('error', reject)
+            })
+            client.clearTimers()
+            client.openConnection()
+            await reconnected3
+            await new Promise((resolve) => {
+                const check = () => (seenPublishes.length >= 3 ? resolve() : setImmediate(check))
+                check()
+            })
+            assert.equal(seenPublishes[2].conn, 3)
+            assert.equal(seenPublishes[2].dup, false, 'new broker session (sessionPresent=0) must send with DUP=0')
+            assert.equal(seenPublishes[2].payload, 'armed_home')
+        } finally {
+            await client.endAsync()
+            await broker.close()
+        }
+
+        // 5b: Mqtt.init() synchronous config error emits fatal_error instead of raw process.exit(1)
+        const prevConfigFn = utils.config
+        const prevClient = mqtt.client
+        const fatalErrors = []
+        const onFatal = (err) => fatalErrors.push(err)
+        utils.event.on('fatal_error', onFatal)
+        utils.config = () => ({ mqtt_url: 'http://invalid-protocol:1883', hass_topic: 'homeassistant/status' })
+        try {
+            mqtt.init()
+            assert.equal(fatalErrors.length, 1, 'Mqtt.init() must emit fatal_error when listener is registered')
+            assert.match(fatalErrors[0].message, /Unsupported MQTT protocol/i)
+        } finally {
+            utils.event.off('fatal_error', onFatal)
+            utils.config = prevConfigFn
+            mqtt.client = prevClient
+        }
+    })
 })
