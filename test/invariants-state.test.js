@@ -220,29 +220,45 @@ describe('G5 invariants: serialized durable state persistence & external 2FA coo
         }
     })
 
-    it('F23 guard: loadStateData rejects non-object JSON and non-object devices cleanly', async () => {
+    it('F23: quarantines corrupt or non-object state files and fails closed while self-healing malformed devices maps', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'ring-mqtt-f23-'))
         const snap = snapshotState()
         try {
             const stateFile = join(dir, 'ring-state.json')
             state.file = stateFile
 
-            for (const badPayload of ['"hello"', 'null', '[]', '42']) {
+            for (const badPayload of ['{truncated-json', '"hello"', 'null', '[]', '42']) {
                 await writeFile(stateFile, badPayload)
-                await state.loadStateData()
-                assert.equal(typeof state.data, 'object')
-                assert.notEqual(state.data, null)
-                assert.equal(Array.isArray(state.data), false)
-                assert.deepEqual(state.data.devices, {})
+                config.envRingToken = 'env-token-must-not-overwrite'
+                await assert.rejects(
+                    () => state.init(stateFile),
+                    (err) => {
+                        assert.equal(err.code, 'ECORRUPTSTATE')
+                        assert.ok(err.quarantinePath && err.quarantinePath.includes('ring-state.json.corrupt.'))
+                        return true
+                    },
+                    `Expected ECORRUPTSTATE for corrupt payload ${badPayload}`
+                )
+                assert.equal(state.valid, false)
+                const entries = await readdir(dir)
+                const quarantined = entries.filter((name) => name.startsWith('ring-state.json.corrupt.'))
+                assert.ok(quarantined.length >= 1, 'corrupt state file must be renamed to .corrupt.<ts>')
+                assert.equal(entries.includes('ring-state.json'), false, 'corrupt state file must not be silently overwritten')
+                // Verify latest quarantined copy preserves exact original bytes
+                const latest = quarantined.sort().at(-1)
+                assert.equal(await readFile(join(dir, latest), 'utf8'), badPayload)
+                await rm(join(dir, latest))
             }
 
-            // Valid root object with non-object devices primitive
+            // Valid root object with non-object devices primitive still self-heals cleanly
+            config.envRingToken = ''
             await writeFile(stateFile, JSON.stringify({
                 ring_token: 'tok',
                 systemId: 'sys-f23',
                 devices: 'corrupted-string',
             }))
             await state.loadStateData()
+            assert.equal(state.valid, true)
             assert.deepEqual(state.data.devices, {})
             state.setDeviceSavedState('d1', { bypass_mode: 'Never' })
             assert.deepEqual(state.getDeviceSavedState('d1'), { bypass_mode: 'Never' })
