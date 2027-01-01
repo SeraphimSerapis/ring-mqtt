@@ -292,4 +292,95 @@ describe('G2 invariants: Location WebSocket ownership, disconnect & command safe
             }
         })
     })
+
+    it('N4: validates ticket/host and guards new WebSocket(), preserving assets and recovering on next valid ticket', async () => {
+        class ValidatingFakeWebSocket extends FakeWebSocket {
+            constructor(url) {
+                try {
+                    new URL(url)
+                } catch {
+                    throw new SyntaxError(`Invalid WebSocket URL: ${url}`)
+                }
+                super(url)
+            }
+        }
+
+        const OrigWS = globalThis.WebSocket
+        FakeWebSocket.instances = []
+        globalThis.WebSocket = ValidatingFakeWebSocket
+
+        const responses = [
+            // 1: missing/whitespace host
+            { assets: [{ uuid: 'new-hub', kind: 'base_station_v1' }], ticket: 'tok-1', host: '   ' },
+            // 2: missing ticket
+            { assets: [{ uuid: 'new-hub', kind: 'base_station_v1' }], ticket: '', host: 'ws.ring.test' },
+            // 3: malformed host causing SyntaxError in new WebSocket(url)
+            { assets: [{ uuid: 'new-hub', kind: 'base_station_v1' }], ticket: 'tok-3', host: 'bad host' },
+            // 4: valid ticket response
+            { assets: [{ uuid: 'hub-ok', kind: 'base_station_v1' }], ticket: 'tok-ok', host: 'ws.ring.test' },
+        ]
+        let callIndex = 0
+        const location = new Location(
+            { location_id: 'loc-n4', name: 'MalformedTicket' },
+            { hasHubs: true, hasAlarmBaseStation: true },
+            { request: async () => responses[callIndex++] }
+        )
+        const existingAssets = [{ uuid: 'existing-hub', kind: 'base_station_v1' }]
+        location.assets = existingAssets
+
+        const flushReconnectTimer = () => {
+            assert.equal(location.reconnecting, true, 'expected location to be in RECONNECT_WAIT')
+            assert.ok(location.reconnectTimer !== null, 'expected reconnectTimer to be armed')
+            clearTimeout(location.reconnectTimer)
+            location.socketManager.reconnectTimer = null
+            const resolveWait = location.socketManager.resolveReconnectWait
+            location.socketManager.resolveReconnectWait = null
+            resolveWait()
+        }
+
+        try {
+            const connPromise = location.getConnection()
+
+            // Wait for attempt 1 (whitespace host)
+            await new Promise((r) => setImmediate(r))
+            assert.equal(callIndex, 1)
+            assert.equal(FakeWebSocket.instances.length, 0, 'must not construct WebSocket for blank host')
+            assert.deepEqual(location.assets, existingAssets, 'malformed host must not overwrite existing assets')
+            flushReconnectTimer()
+
+            // Wait for attempt 2 (empty ticket)
+            await new Promise((r) => setImmediate(r))
+            await new Promise((r) => setImmediate(r))
+            assert.equal(callIndex, 2)
+            assert.equal(FakeWebSocket.instances.length, 0, 'must not construct WebSocket for empty ticket')
+            assert.deepEqual(location.assets, existingAssets, 'missing ticket must not overwrite existing assets')
+            flushReconnectTimer()
+
+            // Wait for attempt 3 ('bad host' -> SyntaxError inside new WebSocket)
+            await new Promise((r) => setImmediate(r))
+            await new Promise((r) => setImmediate(r))
+            assert.equal(callIndex, 3)
+            assert.equal(FakeWebSocket.instances.length, 0)
+            assert.deepEqual(location.assets, existingAssets, 'WebSocket SyntaxError must not overwrite existing assets')
+            flushReconnectTimer()
+
+            // Wait for attempt 4 (valid ticket -> connects and resolves connectionPromise)
+            await new Promise((r) => setImmediate(r))
+            await new Promise((r) => setImmediate(r))
+            assert.equal(callIndex, 4)
+            assert.equal(FakeWebSocket.instances.length, 1)
+            const liveSock = FakeWebSocket.instances[0]
+            assert.equal(liveSock.url, 'wss://ws.ring.test/ws?authcode=tok-ok&ack=false')
+            liveSock.emitOpen()
+
+            const resolved = await connPromise
+            assert.equal(resolved, liveSock)
+            assert.equal(location.onConnected.getValue(), true)
+            assert.deepEqual(location.assets, [{ uuid: 'hub-ok', kind: 'base_station_v1' }])
+        } finally {
+            location.disconnect()
+            globalThis.WebSocket = OrigWS
+            FakeWebSocket.instances = []
+        }
+    })
 })
