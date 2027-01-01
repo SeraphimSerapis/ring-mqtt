@@ -21,6 +21,7 @@ function snapshotRing() {
         subscriptions: ring.subscriptions,
         republishLoops: ring.republishLoops,
         discoveryPromise: ring.discoveryPromise,
+        discoveryComplete: ring.discoveryComplete,
     }
 }
 
@@ -36,6 +37,7 @@ function restoreRing(snap) {
     ring.subscriptions = snap.subscriptions
     ring.republishLoops = snap.republishLoops
     ring.discoveryPromise = snap.discoveryPromise
+    ring.discoveryComplete = snap.discoveryComplete
     if (ring.tokenWatchInterval) {
         clearInterval(ring.tokenWatchInterval)
         ring.tokenWatchInterval = null
@@ -292,6 +294,150 @@ describe('G4 invariants: RingMqtt startup token capture, discovery, multi-locati
             assert.equal(h2.ringApiConnected, false, 'health must reflect cleared Ring OAuth refreshToken')
             assert.equal(evaluateHealth({ mqttConnected: true, ...h2 }).healthy, false)
         } finally {
+            restoreRing(snap)
+        }
+    })
+
+    it('N3: isolates partial multi-location discovery failures and retries missing locations without duplicating existing ones', async () => {
+        const snap = snapshotRing()
+        const prevSleep = utils.sleep
+        const prevConfig = config.data
+        const prevStateData = state.data
+        const prevSave = state.saveStateFile
+
+        config.data = { ring_topic: 'ring', hass_topic: 'homeassistant/status', disarm_code: '', enable_panic: false }
+        state.data = { ring_token: '', systemId: 'sys-n3', devices: {} }
+        state.saveStateFile = () => {}
+        utils.sleep = async () => {}
+
+        ring.registerListeners()
+        ring.locations = []
+        ring.devices = []
+        ring.subscriptions = []
+        ring.republishLoops = new Map()
+        ring.republishCount = 1
+        ring.shuttingDown = false
+        ring.discoveryPromise = null
+        ring.discoveryComplete = false
+
+        const mkSensor = (id, name, location) => {
+            const onData = new BehaviorSubject({
+                zid: id,
+                name,
+                deviceType: RingDeviceType.ContactSensor,
+                subCategoryId: 1,
+                commStatus: 'ok',
+                faulted: false,
+            })
+            return {
+                id,
+                zid: id,
+                name,
+                deviceType: RingDeviceType.ContactSensor,
+                location,
+                onData,
+                get data() { return onData.getValue() },
+            }
+        }
+
+        let loc1Attempts = 0
+        let loc2Attempts = 0
+        let getLocationsCalls = 0
+
+        const loc1 = {
+            id: 'loc-n3-1',
+            locationId: 'loc-n3-1',
+            name: 'Berlin',
+            hasHubs: true,
+            offlineAssets: [],
+            assets: [],
+            onConnected: new BehaviorSubject(true),
+            onDataUpdate: new Subject(),
+            async getDevices() {
+                loc1Attempts++
+                return [mkSensor('dev-n3-1', 'Berlin Door', loc1)]
+            },
+        }
+        const loc2 = {
+            id: 'loc-n3-2',
+            locationId: 'loc-n3-2',
+            name: 'Anreppen',
+            hasHubs: true,
+            offlineAssets: [],
+            assets: [],
+            onConnected: new BehaviorSubject(true),
+            onDataUpdate: new Subject(),
+            async getDevices() {
+                loc2Attempts++
+                if (loc2Attempts === 1) {
+                    throw new Error('Loc2 hub temporarily unreachable')
+                }
+                return [mkSensor('dev-n3-2', 'Anreppen Door', loc2)]
+            },
+        }
+
+        ring.client = {
+            async getLocations() {
+                getLocationsCalls++
+                return [loc1, loc2]
+            },
+        }
+
+        const waitForDiscoveryIdle = async () => {
+            await new Promise((r) => setImmediate(r))
+            if (ring.discoveryPromise) {
+                await ring.discoveryPromise.catch(() => {})
+            }
+            await new Promise((r) => setImmediate(r))
+            await Promise.allSettled([...ring.republishLoops.values()].map((l) => l.promise))
+            await new Promise((r) => setImmediate(r))
+        }
+
+        try {
+            // Attempt 1: Loc1 succeeds, Loc2 fails -> Loc1 must still publish immediately, discoveryComplete stays false
+            utils.event.emit('mqtt_state', 'connected')
+            await waitForDiscoveryIdle()
+
+            assert.equal(getLocationsCalls, 1)
+            assert.equal(loc1Attempts, 1)
+            assert.equal(loc2Attempts, 1)
+            assert.equal(ring.locations.length, 1)
+            assert.equal(ring.locations[0].locationId, 'loc-n3-1')
+            assert.equal(ring.devices.length, 1)
+            assert.equal(loc1.isSubscribed, true, 'healthy Loc1 must still be published on attempt 1')
+            assert.equal(loc1.isConnected, true, 'healthy Loc1 must be marked connected on attempt 1')
+            assert.equal(ring.discoveryComplete, false, 'discoveryComplete must remain false after partial failure')
+
+            // Attempt 2: Next MQTT reconnect retries discovery and discovers + publishes Loc2 without duplicating Loc1
+            utils.event.emit('mqtt_state', 'connected')
+            await waitForDiscoveryIdle()
+
+            assert.equal(getLocationsCalls, 2)
+            assert.equal(loc2Attempts, 2)
+            assert.equal(ring.locations.length, 2, 'Loc2 must be discovered on retry without duplicating Loc1')
+            assert.equal(ring.devices.length, 2, 'Loc1 device must not be duplicated when Loc2 is discovered')
+            assert.deepEqual(
+                ring.devices.map((d) => d.deviceId).sort(),
+                ['dev-n3-1', 'dev-n3-2']
+            )
+            assert.equal(loc2.isSubscribed, true, 'Loc2 must be subscribed and published after retry')
+            assert.equal(loc2.isConnected, true, 'Loc2 must be marked connected after retry')
+            assert.equal(ring.discoveryComplete, true, 'discoveryComplete must flip true once all locations succeed')
+
+            // Attempt 3: Subsequent reconnect skips redundant discovery once discoveryComplete is true
+            utils.event.emit('mqtt_state', 'connected')
+            await waitForDiscoveryIdle()
+            assert.equal(getLocationsCalls, 2, 'completed discovery must not re-run on subsequent reconnects')
+        } finally {
+            ring.shuttingDown = true
+            await Promise.allSettled([...ring.republishLoops.values()].map((l) => l.promise))
+            await new Promise((r) => setImmediate(r))
+            ring.subscriptions.forEach((s) => s.unsubscribe())
+            ring.devices.forEach((d) => d.stop?.())
+            utils.sleep = prevSleep
+            config.data = prevConfig
+            state.data = prevStateData
+            state.saveStateFile = prevSave
             restoreRing(snap)
         }
     })
