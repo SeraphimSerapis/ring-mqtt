@@ -349,4 +349,111 @@ describe('G1 invariants: MQTT client protocol, shutdown & status sync', () => {
             await broker.close()
         }
     })
+
+    it('N1: preserves newer pendingQueue payloads and distinct topics over older inFlight entries on socket close and reconnect', async () => {
+        let connectionCount = 0
+        let firstSock = null
+        const reconnectPublishes = new Map()
+        const broker = await startMockBroker((sock, pkt) => {
+            if (pkt.type === PacketType.CONNECT) {
+                connectionCount++
+                if (connectionCount === 1) {
+                    firstSock = sock
+                }
+                sock.write(Buffer.from([0x20, 0x02, 0x00, 0x00]))
+            } else if (pkt.type === PacketType.PUBLISH) {
+                const qos = (pkt.first >> 1) & 3
+                const tLen = pkt.body.readUInt16BE(0)
+                const topic = pkt.body.subarray(2, 2 + tLen).toString('utf8')
+                const packetId = qos > 0 ? pkt.body.readUInt16BE(2 + tLen) : null
+                const payloadOffset = 2 + tLen + (qos > 0 ? 2 : 0)
+                const payload = pkt.body.subarray(payloadOffset).toString('utf8')
+                if (connectionCount >= 2) {
+                    reconnectPublishes.set(topic, payload)
+                    if (qos === 1 && packetId !== null) {
+                        sock.write(encodePuback(packetId))
+                    }
+                }
+            }
+        })
+
+        const client = connect(`mqtt://127.0.0.1:${broker.port}`, { keepalive: 60 })
+        client.on('error', () => {})
+        try {
+            await new Promise((resolve, reject) => {
+                client.once('connect', resolve)
+                client.once('error', reject)
+            })
+
+            // Fill inFlight to MAX_IN_FLIGHT (1024) without broker PUBACKs
+            for (let i = 1; i <= 1024; i++) {
+                client.publish(`ring/t/${i}`, `old-${i}`, { qos: 1 })
+            }
+            assert.equal(client.inFlight.size, 1024)
+
+            // Queue a newer payload for an already-in-flight topic AND two newer distinct topics
+            client.publish('ring/t/1', 'new-1', { qos: 1 })
+            client.publish('ring/t/1025', 'new-1025', { qos: 1 })
+            client.publish('ring/t/1026', 'new-1026', { qos: 1 })
+            assert.equal(client.pendingQueue.size, 3)
+
+            // Drop the socket and wait for close-time queue merge
+            const closed = new Promise((resolve) => client.once('close', resolve))
+            firstSock.destroy()
+            await closed
+
+            assert.equal(client.inFlight.size, 0)
+            assert.equal(client.pendingQueue.size, 1024)
+            assert.equal(
+                client.pendingQueue.get('ring/t/1')?.payload.toString('utf8'),
+                'new-1',
+                'newer pendingQueue payload must survive over older unacked inFlight payload'
+            )
+            assert.equal(
+                client.pendingQueue.get('ring/t/1025')?.payload.toString('utf8'),
+                'new-1025',
+                'newer distinct pendingQueue topic must not be evicted by older inFlight entries'
+            )
+            assert.equal(
+                client.pendingQueue.get('ring/t/1026')?.payload.toString('utf8'),
+                'new-1026',
+                'newer distinct pendingQueue topic must not be evicted by older inFlight entries'
+            )
+            assert.equal(client.pendingQueue.has('ring/t/2'), false, 'oldest inFlight entry should be evicted first')
+            assert.equal(client.pendingQueue.has('ring/t/3'), false, 'second-oldest inFlight entry should be evicted')
+
+            // Trigger immediate reconnect (bypassing backoff sleep) and verify flushed wire payloads
+            const reconnected = new Promise((resolve, reject) => {
+                client.once('connect', resolve)
+                client.once('error', reject)
+            })
+            client.clearTimers()
+            client.openConnection()
+            await reconnected
+
+            await new Promise((resolve, reject) => {
+                const deadline = setTimeout(() => reject(new Error('Timed out waiting for reconnect flushes')), 1000)
+                const check = () => {
+                    if (
+                        reconnectPublishes.has('ring/t/1')
+                        && reconnectPublishes.has('ring/t/1025')
+                        && reconnectPublishes.has('ring/t/1026')
+                    ) {
+                        clearTimeout(deadline)
+                        resolve()
+                    } else {
+                        setImmediate(check)
+                    }
+                }
+                check()
+            })
+
+            assert.equal(reconnectPublishes.get('ring/t/1'), 'new-1')
+            assert.equal(reconnectPublishes.get('ring/t/1025'), 'new-1025')
+            assert.equal(reconnectPublishes.get('ring/t/1026'), 'new-1026')
+        } finally {
+            await client.endAsync()
+            await broker.close()
+        }
+    })
 })
