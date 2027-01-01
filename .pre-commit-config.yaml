@@ -1,0 +1,54 @@
+---
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: end-of-file-fixer
+        stages: [pre-commit]
+      - id: trailing-whitespace
+        stages: [pre-commit]
+
+  - repo: local
+    hooks:
+      - id: gitleaks-staged
+        name: Secret scan staged diff (gitleaks)
+        entry: >-
+          bash -euc 'export PATH="${HOME}/.local/bin:${PATH}";
+          if command -v gitleaks >/dev/null 2>&1; then
+          gitleaks git --pre-commit --staged --redact --no-banner;
+          else echo "WARNING: gitleaks not installed" >&2; fi'
+        language: system
+        pass_filenames: false
+      - id: actionlint
+        name: Lint GitHub Actions workflows (actionlint)
+        entry: >-
+          bash -euc 'export PATH="${HOME}/.local/bin:${PATH}";
+          if command -v actionlint >/dev/null 2>&1; then
+          actionlint "$@";
+          else echo "WARNING: actionlint not installed" >&2; fi' --
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+      - id: eslint
+        name: Lint JavaScript (npm run lint)
+        entry: npm run lint
+        language: system
+        files: \.(m?js|cjs)$
+        pass_filenames: false
+      - id: dockerfile-check
+        name: Lint Dockerfile (buildx --check)
+        entry: docker buildx build --check --progress=plain .
+        language: system
+        files: ^Dockerfile$
+        pass_filenames: false
+      - id: unit-tests
+        name: Run unit tests (npm test)
+        entry: npm test
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
