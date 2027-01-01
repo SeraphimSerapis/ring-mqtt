@@ -20,12 +20,20 @@ function snapshotRing() {
         shuttingDown: ring.shuttingDown,
         subscriptions: ring.subscriptions,
         republishLoops: ring.republishLoops,
+        disconnectTimers: ring.disconnectTimers,
+        disconnectGraceMs: ring.disconnectGraceMs,
         discoveryPromise: ring.discoveryPromise,
         discoveryComplete: ring.discoveryComplete,
     }
 }
 
 function restoreRing(snap) {
+    if (ring.disconnectTimers) {
+        for (const timer of ring.disconnectTimers.values()) {
+            clearTimeout(timer)
+        }
+        ring.disconnectTimers.clear()
+    }
     ring.locations = snap.locations
     ring.devices = snap.devices
     ring.client = snap.client
@@ -36,6 +44,8 @@ function restoreRing(snap) {
     ring.shuttingDown = snap.shuttingDown
     ring.subscriptions = snap.subscriptions
     ring.republishLoops = snap.republishLoops
+    ring.disconnectTimers = snap.disconnectTimers
+    ring.disconnectGraceMs = snap.disconnectGraceMs
     ring.discoveryPromise = snap.discoveryPromise
     ring.discoveryComplete = snap.discoveryComplete
     if (ring.tokenWatchInterval) {
@@ -438,6 +448,75 @@ describe('G4 invariants: RingMqtt startup token capture, discovery, multi-locati
             config.data = prevConfig
             state.data = prevStateData
             state.saveStateFile = prevSave
+            restoreRing(snap)
+        }
+    })
+
+    it('F18: cancels prior disconnect grace timer on reconnect so rapid flaps require a full continuous outage window', async () => {
+        const snap = snapshotRing()
+        ring.shuttingDown = false
+        ring.mqttConnected = true
+        ring.subscriptions = []
+        ring.republishLoops = new Map()
+        ring.disconnectTimers = new Map()
+        ring.disconnectGraceMs = 40
+        ring.republishCount = 1
+
+        let offlineCalls = 0
+        const onConnected = new BehaviorSubject(true)
+        const loc = {
+            id: 'loc-f18',
+            locationId: 'loc-f18',
+            hasHubs: true,
+            isSubscribed: false,
+            isConnected: false,
+            onConnected,
+        }
+        ring.locations = [loc]
+        ring.devices = [
+            {
+                locationId: 'loc-f18',
+                publish: () => {},
+                offline: () => { offlineCalls++ },
+                stop: () => {},
+            },
+        ]
+
+        try {
+            await ring.publishLocations()
+            assert.equal(loc.isConnected, true)
+            assert.equal(offlineCalls, 0)
+
+            // Disconnect #1, wait 25ms (< 40ms grace), reconnect (must cancel timer #1), then disconnect #2
+            onConnected.next(false)
+            await new Promise((r) => setTimeout(r, 25))
+            onConnected.next(true)
+            assert.equal(ring.disconnectTimers.size, 0, 'reconnect must cancel pending disconnect grace timer')
+            onConnected.next(false)
+
+            // Wait 25ms after disconnect #2 (total 50ms since disconnect #1, but only 25ms since disconnect #2)
+            await new Promise((r) => setTimeout(r, 25))
+            assert.equal(loc.isConnected, true, 'stale timer #1 must not prematurely mark location offline')
+            assert.equal(offlineCalls, 0)
+
+            // Wait another 30ms (now > 40ms continuous outage since disconnect #2) -> must mark offline
+            await new Promise((r) => setTimeout(r, 30))
+            assert.equal(loc.isConnected, false)
+            assert.equal(offlineCalls, 1)
+
+            // Reconnect, disconnect #3, then shutdown() must clear timer so offline is never called post-shutdown
+            onConnected.next(true)
+            assert.equal(loc.isConnected, true)
+            onConnected.next(false)
+            assert.equal(ring.disconnectTimers.size, 1)
+            ring.shutdown()
+            assert.equal(ring.disconnectTimers.size, 0, 'shutdown must clear pending disconnect grace timers')
+            await new Promise((r) => setTimeout(r, 55))
+            assert.equal(offlineCalls, 1)
+        } finally {
+            ring.shuttingDown = true
+            await Promise.allSettled([...ring.republishLoops.values()].map((l) => l.promise))
+            ring.subscriptions.forEach((s) => s.unsubscribe())
             restoreRing(snap)
         }
     })
