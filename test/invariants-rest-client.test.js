@@ -253,4 +253,94 @@ describe('G3 invariants: RingRestClient authConfig sync & bounded abortable retr
             globalThis.fetch = origFetch
         }
     })
+
+    it('N6: refreshSession maintains at most one active 12h refresh timer across retries and failures', async () => {
+        const origFetch = globalThis.fetch
+
+        // 6a: Repeated refreshSession() calls (failed then succeeded, plus overlapping calls) never multiply timers
+        const client = new RingRestClient({ refreshToken: 'raw-n6', systemId: 'sys-n6' })
+        let nextGetSession = () => Promise.reject(new Error('transient session failure'))
+        client.getSession = () => nextGetSession()
+
+        try {
+            // Failed refreshSession must not leave a dangling 12h timer
+            client.refreshSession()
+            await new Promise((r) => setImmediate(r))
+            assert.equal(client.timeouts.size, 0, 'failed refreshSession must not schedule a 12h timer')
+
+            // Overlapping refreshSession where an older promise resolves AFTER a newer one
+            let resolveSlow
+            nextGetSession = () => new Promise((resolve) => { resolveSlow = resolve })
+            client.refreshSession()
+
+            nextGetSession = () => Promise.resolve({ profile: { id: 2 } })
+            client.refreshSession()
+            await new Promise((r) => setImmediate(r))
+            assert.equal(client.timeouts.size, 1)
+
+            // Resolving superseded promise must not add a second timer
+            resolveSlow({ profile: { id: 1 } })
+            await new Promise((r) => setImmediate(r))
+            assert.equal(client.timeouts.size, 1)
+
+            // Calling refreshSession repeatedly replaces the single timer instead of accumulating
+            for (let i = 0; i < 4; i++) {
+                client.refreshSession()
+                await new Promise((r) => setImmediate(r))
+            }
+            assert.equal(client.timeouts.size, 1, 'repeated refreshSession calls must keep at most 1 active timer')
+
+            client.close()
+            assert.equal(client.timeouts.size, 0, 'close() must clear all timers')
+        } finally {
+            client.close()
+        }
+
+        // 6b: Full 404-hardwareId retry flow keeps at most 1 session refresh timer (plus 1 auth expiry timer)
+        let ringDeviceCalls = 0
+        globalThis.fetch = async (url) => {
+            if (String(url).includes('oauth.ring.com')) {
+                return new Response(JSON.stringify({
+                    access_token: 'acc-n6',
+                    refresh_token: 'rt-n6',
+                    expires_in: 3600,
+                }), { status: 200, headers: { 'content-type': 'application/json' } })
+            }
+            if (String(url).includes('clients_api/session')) {
+                return new Response(JSON.stringify({ profile: {} }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            }
+            ringDeviceCalls++
+            if (ringDeviceCalls <= 2) {
+                const hid = await client404.hardwareIdPromise
+                return new Response(JSON.stringify({ error: `Session for ${hid} not found` }), {
+                    status: 404,
+                    headers: { 'content-type': 'application/json' },
+                })
+            }
+            return new Response(JSON.stringify({ stickup_cams: [] }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            })
+        }
+
+        const client404 = new RingRestClient({ refreshToken: 'raw-n6-404', systemId: 'sys-n6-404' })
+        client404.abortableDelay = async () => {}
+        try {
+            client404.refreshSession()
+            await client404.sessionPromise
+            const res = await client404.request({ url: clientApi('ring_devices') })
+            assert.deepEqual(res, { stickup_cams: [] })
+            await new Promise((r) => setImmediate(r))
+            // 1 auth expiry timer + 1 single 12h session refresh timer = 2 (NOT 4)
+            assert.equal(client404.timeouts.size, 2, '404-hardwareId retries must not multiply session refresh timers')
+            client404.close()
+            assert.equal(client404.timeouts.size, 0)
+        } finally {
+            client404.close()
+            globalThis.fetch = origFetch
+        }
+    })
 })
