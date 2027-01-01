@@ -3,13 +3,18 @@ import net from 'node:net'
 import { describe, it } from 'node:test'
 import BaseStation from '../devices/base-station.js'
 import BinarySensor from '../devices/binary-sensor.js'
+import Keypad from '../devices/keypad.js'
+import SecurityPanel from '../devices/security-panel.js'
 import config from '../lib/config.js'
 import health from '../lib/health.js'
 import main from '../lib/main.js'
+import { connect, decodeRemainingLength, encodePublish, PacketType } from '../lib/mqtt-client/index.js'
 import mqtt from '../lib/mqtt.js'
 import { BehaviorSubject, Subject } from '../lib/observable.js'
 import processHandlers from '../lib/process-handlers.js'
 import ring from '../lib/ring.js'
+import { Location } from '../lib/ring-client/location.js'
+import { RingDevice as ClientRingDevice } from '../lib/ring-client/ring-device.js'
 import { RingDeviceType } from '../lib/ring-client/ring-types.js'
 import state from '../lib/state.js'
 import utils from '../lib/utils.js'
@@ -369,6 +374,223 @@ describe('G7 invariants: device lifecycle, BaseStation volume probe & shutdown o
             mqtt.shutdown = prevMqttShutdown
             utils.msleep = prevMsleep
             process.exit = prevExit
+        }
+    })
+
+    it('N2: contains command dispatch throws/rejections without tearing down MQTT or leaking unhandled rejections', async () => {
+        const prevConfig = config.data
+        const prevStateData = state.data
+        const prevSave = state.saveStateFile
+        const prevMqttClient = mqtt.client
+        const prevMqttConnected = mqtt.connected
+        config.data = { ring_topic: 'ring', hass_topic: 'homeassistant/status', disarm_code: '', enable_panic: true }
+        state.data = { ring_token: '', systemId: 'sys-n2', devices: {} }
+        state.saveStateFile = () => {}
+
+        const sockets = new Set()
+        let brokerSock = null
+        const server = net.createServer((sock) => {
+            sock.setNoDelay(true)
+            sockets.add(sock)
+            sock.once('close', () => sockets.delete(sock))
+            let rx = Buffer.alloc(0)
+            sock.on('data', (chunk) => {
+                rx = Buffer.concat([rx, chunk])
+                while (rx.length >= 2) {
+                    const type = rx[0] >> 4
+                    const rem = decodeRemainingLength(rx, 1)
+                    if (!rem || rx.length < 1 + rem.bytesRead + rem.value) {
+                        break
+                    }
+                    const total = 1 + rem.bytesRead + rem.value
+                    rx = rx.subarray(total)
+                    if (type === PacketType.CONNECT) {
+                        brokerSock = sock
+                        sock.write(Buffer.from([0x20, 0x02, 0x00, 0x00]))
+                    }
+                }
+            })
+        })
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        const { port } = server.address()
+
+        const client = connect(`mqtt://127.0.0.1:${port}`, { keepalive: 60 })
+        const socketErrors = []
+        const socketCloses = []
+        client.on('error', (err) => socketErrors.push(err))
+        client.on('close', () => socketCloses.push(true))
+
+        const loc = new Location(
+            { location_id: 'loc-n2', name: 'Home' },
+            { hasHubs: true, hasAlarmBaseStation: true },
+            { request: async () => [] }
+        )
+        loc.assets = []
+
+        // Real ClientRingDevice with volume: undefined -> supportsVolume === false
+        const rawKeypadNoVol = new ClientRingDevice(
+            { zid: 'kp-n2', name: 'Keypad', deviceType: RingDeviceType.Keypad, commStatus: 'ok' },
+            loc,
+            'asset-1'
+        )
+        const keypadNoVol = new Keypad({ device: rawKeypadNoVol })
+
+        // Throwing listener on utils.event to verify lib/mqtt.js transport isolation
+        const throwTopic = 'ring/loc-n2/alarm/boom/cmd'
+        const throwingListener = () => { throw new Error('listener boom') }
+        utils.event.on(throwTopic, throwingListener)
+
+        // Probe topic delivered AFTER the throwing commands to verify live socket stays healthy
+        const probeTopic = 'ring/loc-n2/alarm/probe/cmd'
+        let probeReceived = null
+        let resolveProbe
+        const probeDone = new Promise((resolve) => { resolveProbe = resolve })
+        const probeListener = (cmd, payload) => {
+            probeReceived = { cmd, payload }
+            resolveProbe()
+        }
+        utils.event.on(probeTopic, probeListener)
+
+        const rawPanel = new ClientRingDevice(
+            {
+                zid: 'panel-n2',
+                name: 'Panel',
+                deviceType: RingDeviceType.SecurityPanel,
+                mode: 'none',
+                supportedAlarmTypes: ['burglar-alarm'],
+                chirps: { 'sens-n2': { type: 'none' } },
+            },
+            loc,
+            'asset-1'
+        )
+        const panel = new SecurityPanel({ device: rawPanel })
+
+        // Devices with rejecting setVolume / setInfo to verify zero unhandledRejections
+        const rejectErr = new Error('ws reconnecting')
+        const rawKeypadRej = {
+            id: 'kp-rej',
+            zid: 'kp-rej',
+            name: 'Keypad Rej',
+            deviceType: RingDeviceType.Keypad,
+            location: loc,
+            supportsVolume: true,
+            onData: new BehaviorSubject({ zid: 'kp-rej', name: 'Keypad Rej', deviceType: RingDeviceType.Keypad, volume: 0.5 }),
+            get data() { return this.onData.getValue() },
+            setVolume: () => Promise.reject(rejectErr),
+            setInfo: () => Promise.reject(rejectErr),
+        }
+        const keypadRej = new Keypad({ device: rawKeypadRej })
+
+        const rawBaseRej = {
+            id: 'base-rej',
+            zid: 'base-rej',
+            name: 'Base Rej',
+            deviceType: RingDeviceType.BaseStation,
+            location: loc,
+            supportsVolume: true,
+            onData: new BehaviorSubject({ zid: 'base-rej', name: 'Base Rej', deviceType: RingDeviceType.BaseStation, volume: 0.5, acStatus: 'ok' }),
+            get data() { return this.onData.getValue() },
+            setVolume: () => Promise.reject(rejectErr),
+        }
+        const baseRej = new BaseStation({ device: rawBaseRej })
+
+        const rawPanelRej = {
+            id: 'panel-rej',
+            zid: 'panel-rej',
+            name: 'Panel Rej',
+            deviceType: RingDeviceType.SecurityPanel,
+            location: loc,
+            onData: new BehaviorSubject({
+                zid: 'panel-rej',
+                name: 'Panel Rej',
+                deviceType: RingDeviceType.SecurityPanel,
+                chirps: { 'sens-n2': { type: 'none' } },
+            }),
+            get data() { return this.onData.getValue() },
+            setInfo: () => Promise.reject(rejectErr),
+        }
+        const rawSensorRej = {
+            id: 'sens-n2',
+            zid: 'sens-n2',
+            name: 'Door Rej',
+            deviceType: RingDeviceType.ContactSensor,
+            location: loc,
+            onData: new BehaviorSubject({
+                zid: 'sens-n2',
+                name: 'Door Rej',
+                deviceType: RingDeviceType.ContactSensor,
+                subCategoryId: 1,
+                commStatus: 'ok',
+                faulted: false,
+            }),
+            get data() { return this.onData.getValue() },
+        }
+        const sensorRej = new BinarySensor({ device: rawSensorRej, securityPanel: rawPanelRej })
+
+        const unhandled = []
+        const onUnhandled = (reason) => unhandled.push(reason)
+        process.on('unhandledRejection', onUnhandled)
+
+        try {
+            mqtt.client = client
+            mqtt.connected = false
+            mqtt.start()
+
+            await new Promise((resolve, reject) => {
+                client.once('connect', resolve)
+                client.once('error', reject)
+            })
+
+            await keypadNoVol.publishDiscovery()
+            const volCmdTopic = keypadNoVol.entity.volume.command_topic
+            assert.equal(volCmdTopic, 'ring/loc-n2/alarm/kp-n2/volume/command')
+
+            // (a) Inbound MQTT command for Keypad with volume: undefined + throwing listener must NOT tear down socket
+            brokerSock.write(encodePublish({ topic: volCmdTopic, payload: '50', qos: 0 }))
+            brokerSock.write(encodePublish({ topic: throwTopic, payload: 'x', qos: 0 }))
+            brokerSock.write(encodePublish({ topic: probeTopic, payload: 'ok', qos: 0 }))
+
+            await Promise.race([
+                probeDone,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('MQTT socket tore down or dropped follow-up message')), 500)),
+            ])
+            assert.deepEqual(probeReceived, { cmd: 'probe/cmd', payload: 'ok' })
+            assert.equal(client.connected, true, 'MQTT socket must remain connected')
+            assert.equal(socketErrors.length, 0, 'MQTT client must not emit socket errors from command handlers')
+            assert.equal(socketCloses.length, 0, 'MQTT socket must not close from command handler errors')
+
+            // (b) SecurityPanel panic with empty location.assets must reject inside Location.triggerAlarm and be caught cleanly
+            await panel.setPoliceMode('ON')
+            await panel.setFireMode('ON')
+
+            // (c) Rejecting setVolume / setInfo calls must be caught with zero unhandledRejections
+            keypadRej.setVolumeLevel('50')
+            keypadRej.setChirpsState('ON')
+            baseRej.setVolumeLevel('50')
+            await sensorRej.setChirpTone('Ding Dong')
+
+            await new Promise((r) => setTimeout(r, 20))
+            assert.equal(unhandled.length, 0, `Expected zero unhandled rejections, got: ${unhandled.map((e) => e?.message).join(', ')}`)
+        } finally {
+            process.off('unhandledRejection', onUnhandled)
+            utils.event.off(throwTopic, throwingListener)
+            utils.event.off(probeTopic, probeListener)
+            keypadNoVol.stop()
+            panel.stop()
+            keypadRej.stop()
+            baseRej.stop()
+            sensorRej.stop()
+            loc.disconnect()
+            await client.endAsync()
+            for (const s of sockets) {
+                s.destroy()
+            }
+            await new Promise((resolve) => server.close(resolve))
+            mqtt.client = prevMqttClient
+            mqtt.connected = prevMqttConnected
+            config.data = prevConfig
+            state.data = prevStateData
+            state.saveStateFile = prevSave
         }
     })
 })

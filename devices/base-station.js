@@ -119,8 +119,10 @@ export default class BaseStation extends RingSocketDevice {
             this.debug('Volume command received but value is not a number')
         } else if (!(volume >= 0 && volume <= 100)) {
             this.debug('Volume command received but out of range (0-100)')
+        } else if (!this.device.supportsVolume) {
+            this.debug('Volume control is not supported for this device')
         } else {
-            this.device.setVolume(volume / 100)
+            this.device.setVolume(volume / 100)?.catch((err) => { this.debug(err) })
         }
     }
 }

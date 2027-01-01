@@ -166,6 +166,7 @@ export default class BinarySensor extends RingSocketDevice {
                 .replace('dinner-bell', 'cowbell')
                 .replace('disabled', 'none')
             this.securityPanel.setInfo({ device: { v1: { chirps: { [this.deviceId]: { type: chirpTone } } } } })
+                ?.catch((err) => { this.debug(err) })
         } else {
             this.debug('Received command to set unknown chirp tone')
         }

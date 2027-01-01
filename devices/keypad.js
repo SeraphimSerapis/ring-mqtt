@@ -112,8 +112,10 @@ export default class Keypad extends RingSocketDevice {
             this.debug('Volume command received but value is not a number')
         } else if (!(volume >= 0 && volume <= 100)) {
             this.debug('Volume command received but out of range (0-100)')
+        } else if (!this.device.supportsVolume) {
+            this.debug('Volume control is not supported for this device')
         } else {
-            this.device.setVolume(volume / 100)
+            this.device.setVolume(volume / 100)?.catch((err) => { this.debug(err) })
         }
     }
 
@@ -124,6 +126,7 @@ export default class Keypad extends RingSocketDevice {
             case 'on':
             case 'off':
                 this.device.setInfo({ device: { v1: { chirps: command === 'on' ? 'enabled' : 'disabled' } } })
+                    ?.catch((err) => { this.debug(err) })
                 break
             default:
                 this.debug('Received invalid command for chirps switch!')

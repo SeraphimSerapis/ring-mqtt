@@ -78,7 +78,14 @@ export default class RingDevice {
                                     return
                                 }
                                 if (message) {
-                                    this.processCommand(command, message)
+                                    try {
+                                        const res = this.processCommand(command, message)
+                                        if (res && typeof res.catch === 'function') {
+                                            res.catch((err) => { this.debug(err) })
+                                        }
+                                    } catch (err) {
+                                        this.debug(err)
+                                    }
                                 } else {
                                     this.debug(`Received invalid or null value to command topic ${command}`)
                                 }
